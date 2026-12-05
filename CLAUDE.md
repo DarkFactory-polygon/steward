@@ -34,7 +34,7 @@ Package management is **uv only** (never pip):
 
 Python >= 3.12.
 
-CI runs `ci.yml` (ruff format/check, `pyrefly check`, pytest — needs `fetch-depth: 0` for gate-check). The governance gate caller (`governance.yml`) was removed on 2026-12-05 (devtools#4): with GOV-003 dropped and the authority-root guard off it ran no check.
+CI runs `ci.yml` (ruff format/check, `pyrefly check`, pytest — needs `fetch-depth: 0` for gate-check). The governance gate caller (`governance.yml`) was removed on 2026-12-05 (devtools#4): with GOV-003 dropped and the authority-root guard disabled, the gate ran no checks.
 
 ## Ecosystem rules (non-negotiable)
 
