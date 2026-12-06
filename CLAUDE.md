@@ -38,8 +38,8 @@ CI runs `ci.yml` (ruff format/check, `pyrefly check`, pytest — needs `fetch-de
 
 ## Ecosystem rules (non-negotiable)
 
-- steward is **READ-ONLY toward other repos**; its output artifacts go to `_cowork_output/`.
-- `_cowork_output/` is dev-only coordination space — shipped/runtime code must never read or resolve paths under it. Cross-repo contracts are vendored in as pinned copies, not referenced externally.
+- steward is **READ-ONLY toward other repos**; its output goes to stdout or to a path the caller passes (`-o`), never into another repository.
+- Code never reads or resolves a path outside this repository (DF-021 D1 in `darkfactory-vault`). Cross-repo contracts are vendored in as pinned copies, not referenced externally.
 - Four contracts are vendored this way: `contracts/prograph-intended-graph/v1/schema.json`, `contracts/prograph-conformance-report/v1/schema.json`, `contracts/impresario-product-proposal/v1/schema.json`, `contracts/impresario-gate-decision/v1/schema.json`. Each carries **two separate guarantees**, never conflated: copy-integrity (the vendored file is byte-identical to its producer's, checked offline in this repo's own CI — `tests/contract/test_vendored_schemas_pinned.py` auto-discovers every `contracts/*/v*/PIN`) and upstream-drift (whether the producer's schema has since moved, watched on a schedule outside this repo's gate: `arch-evidence-freshness.yml` for prograph, `impresario-contract-drift.yml` for impresario). steward is a read-only, offline consumer of this evidence — it never regenerates a report or a proposal itself.
 - `steward proposal-intake <bundle>` (steward#64) — admission check for the product-governance handoff: a bundle (`proposal.yaml` + `decisions/*.yaml`, impresario forconcept layout) is admitted only on evidence — schema-valid `product-proposal/v1` with `status: approved` **and** an active (non-superseded) `approve` `gate-decision/v1` for both `qg5_business` and `qg5_committee` referencing exactly that proposal at `subject.version <= proposal.version`. The status field alone is never trusted; a steward waiver is never a product decision record. Finding codes are `INTAKE-*` (not `GC-*` — that namespace is minted only by the gate catalog, steward#62); exit codes mirror gate-check (0 admit / 1 reject / 2 config error).
 - Ownership boundaries: steward owns `profiles/`, gate-check, git-approval, and compile-down (delegation). It does **not** own the formats it consumes/emits: `tasks.md` / SpecMeta belong to **spec-runner**; `project.yaml` belongs to **Maestro**.
@@ -79,19 +79,18 @@ Per `TODO.md` (open items) and `NEXT-STEPS.md` (why that order) — do not start
 | governance gate → required check | 🟡 advisory by design until an **evidence-based promotion gate** is met (V1 live run, real PRs through the gate, FP/FN triaged, working break-glass path, named runtime owner) — not a calendar decision |
 | V1 live gated run | ✅ **PASS** 2026-08-08/09 — closed on evidence, not on tests: `docs/evidence/2026-08-08-v1-live-run/` satisfies the DoD in `TODO.md` §4 (pinned steward+consumer versions, exact commands, real spec, verdicts, exit codes, classification). The rule that produced it stands for the next such item: never mark one done from tests or implementation alone |
 | Maestro delegation (C4) | Maestro-side (neighbor repo) — handoff, not steward code |
-| gates-in-DAG (WS-006 M-1…M-4) | Maestro-side — handoff `../prograph-vault/authored/notes/2026-07-12-ws006-gates-maestro-handoff.md` |
+| gates-in-DAG (WS-006 M-1…M-4) | Maestro-side; Maestro is outside the project, so not pursued here (the 2026-07-12 handoff note stays in the `prograph-vault` archive) |
 
 ## Repo scope & boundaries
 
-- **Этот репо:** `steward` — git-корень `all_ai_orchestrators/steward/`, remote `git@github.com:andrei-shtanakov/steward.git`.
-- **Соседи (READ-ONLY reference):** все остальные подпроекты воркспейса — их код не
-  редактировать. Состав флота — `ai-orchestrators-workspace/workspace-manifest.toml`
-  (SSOT); рукописные списки соседей в CLAUDE.md не ведём — они дрейфуют.
-- **Канон имени репо = имя каталога после обычного `git clone`** (`maestro`, `libretto`).
-- Нужна правка у соседа → **стоп**: запиши handoff в `../prograph-vault/authored/notes/`
-  (кросс-проектное) или `../_cowork_output/` (черновик), не трогай его файлы.
+- **Этот репо:** `steward`, remote `git@github.com:DarkFactory-polygon/steward.git`.
+- **Соседи (READ-ONLY reference):** остальные репозитории проекта — их код не
+  редактировать. Набор репозиториев проекта ведёт devtools (DF-002 D1:
+  `release-manifest.toml`); рукописные списки соседей в CLAUDE.md не ведём — они дрейфуют.
+- **Канон имени репо = имя каталога после обычного `git clone`** (`spec-runner`, `steward`).
+- Нужна правка у соседа → **стоп**: заведи там issue (см. «Incoming requests»
+  ниже), не трогай его файлы.
 - Кросс-репные контракты — **вендорить пиненой копией внутрь**, не ссылаться наружу.
-- Полное правило (SSOT): `../prograph-vault/authored/rules/repo-boundaries.md`.
 
 ## Git workflow (у репо есть remote)
 
@@ -106,8 +105,7 @@ Per `TODO.md` (open items) and `NEXT-STEPS.md` (why that order) — do not start
   $0 API) → пушить **драфтом** (CI отвечает deferred) → приёмочное ревью
   `sh ../devtools/review-pr.sh <repo> <pr> --dry-run`, затем без `--dry-run` —
   вердикт публикуется PR-ревью от **ai-prosto**; CI-прогон после снятия драфта —
-  advisory-фолбэк, его красноту/зависание не перегонять (SSOT:
-  `../prograph-vault/authored/rules/git-workflow.md`).
+  advisory-фолбэк, его красноту/зависание не перегонять.
 - **Мерж — агент по умолчанию** (ADR-ECO-011 «DarkFactory», ратифицирован 2026-08-30):
   при approve ревью-контура и зелёных обязательных проверках PR мержит агент, и он же
   делает хвост (`git pull --ff-only` в дефолтной ветке, удаление влитой ветки в обеих
@@ -131,31 +129,25 @@ Per `TODO.md` (open items) and `NEXT-STEPS.md` (why that order) — do not start
   `git branch -D <ветка>`) и на origin
   `git push origin --delete <ветка>`, если GitHub не удалил сам; затем `git fetch --prune`.
 - Никогда не делать force-push в общие ветки; не трогать другие репо (см. scope выше).
-- Полное правило (SSOT): `../prograph-vault/authored/rules/git-workflow.md`.
 
-## Входящие запросы (inbox)
+## Incoming requests (inbox)
 
-В начале работы проверь входящие: `gh issue list --label inbox --state open`.
-Issue с лейблом `inbox` — запрос от соседнего репо, ещё **не** пункт плана.
-Принять = завести пункт в `TODO.md` с указанным `slug:`; принял под другим
-именем — поправь `slug:` в теле issue.
-Отказать = `gh issue close --reason "not planned"`.
-Нужна работа в соседнем репо — не редактируй его: заведи там issue
-(`slug:` + `from:` + проза). Правило: ADR-ECO-006 — канон в `ecosystem-kb`
-(каталог `prograph-vault/` в корне воркспейса),
-`authored/decisions/2026-07-28-adr-eco-006-cross-repo-issue-inbox.md`.
+At the start of work check the inbox: `gh issue list --label inbox --state open`.
+An issue with the `inbox` label is a request from a neighbouring repo, **not** yet a plan item.
+To accept = create an item in `TODO.md` with the given `slug:`; if you accepted it under a different
+name — fix the `slug:` in the issue body.
+To decline = `gh issue close --reason "not planned"`.
+If work is needed in a neighbouring repo — do not edit it: open an issue there
+(`slug:` + `from:` + prose). The rule: DF-006 in `darkfactory-vault`
+(`decisions/DF-006-cross-repo-issue-inbox.md`).
 
-Исходящее ожидание — вторая половина того же ритуала: «ждём соседа» существует
-**только** как чекбокс `TODO.md` с `@blocked_by:todo://<repo>/<id>` (переходно —
-`<repo>#<номер>`); память сессий, заметки и handoff-доки — лишь зеркало. Находка
-PF-BLOCKER-STALE по этому репо = «ожидание доставлено — действуй или переставь тег».
-Правило (SSOT): `../prograph-vault/authored/rules/cross-repo-waits.md`.
+An outgoing wait is the second half of the same ritual: "waiting for a neighbour" exists
+**only** as a `TODO.md` checkbox with `@blocked_by:todo://<repo>/<id>` (transitionally —
+`<repo>#<number>`); session memory, notes and handoff docs are merely a mirror. A
+PF-BLOCKER-STALE finding for this repo = "the wait has been delivered — act or re-point the tag".
 
-## `../_cowork_output/` — dev-only
+## Paths outside this repository
 
-Координационный dev-scratch воркспейса; у пользователей и клонов проекта его НЕТ.
-Shipped/runtime-код никогда не читает и не резолвит пути под ним; кросс-репные
-контракты вендорятся пиненой копией внутрь, не ссылкой наружу. Ссылаться на него
-могут только dev-тулинг самого воркспейса и документация. Канонические факты живут
-в репо-владельце (пример: SSOT agents-catalog — `atp-platform/method/agents-catalog.toml`,
-ADR-ECO-003). Полное правило (SSOT): `../prograph-vault/authored/rules/cowork-output.md`.
+Code in this repository never reads or resolves a path outside it (DF-021 D1 in
+`darkfactory-vault`). Cross-repo contracts are vendored as a pinned copy inside, not
+referenced outwards; the pin names the producing repository of the project.
