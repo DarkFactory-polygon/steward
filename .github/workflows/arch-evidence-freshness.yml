@@ -38,12 +38,12 @@ jobs:
           fetch-depth: 0 # check_evidence читает git log манифеста
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: andrei-shtanakov/prograph
+          repository: DarkFactory-polygon/prograph
           path: ws/prograph
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: andrei-shtanakov/devtools
-          ref: 007aac6f33f310153a08ec8ef4f9858c941af543 # devtools#29, сенсор v0.1.0
+          repository: DarkFactory-polygon/dev-tools
+          ref: 007aac6f33f310153a08ec8ef4f9858c941af543 # andrei-shtanakov/devtools#29, сенсор v0.1.0
           path: ws/devtools
 
       - name: synthetic non-clean (только ручной прогон)
