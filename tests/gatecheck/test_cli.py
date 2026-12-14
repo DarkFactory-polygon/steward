@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,35 @@ from steward.gatecheck import architecture
 from steward.gatecheck.cli import app
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize(
+    "suffix", ["", "\nsha256: invalid", "\n sha256: invalid", "\nsha256 : invalid"]
+)
+def test_prograph_pin_counts_normalized_keys(suffix: str) -> None:
+    digest = "ab" * 32
+    text = f"sha256: {digest}" + suffix
+    if suffix:
+        with pytest.raises(ValueError, match="canonical sha256"):
+            architecture._pin_digest(text)
+    else:
+        assert architecture._pin_digest(text) == digest
+
+
+@pytest.mark.parametrize("record", ["", " sha256: ", "sha256 : ", "sha256:", "sha256: BAD"])
+def test_noncanonical_pin_digest(record: str) -> None:
+    with pytest.raises(ValueError):
+        architecture._pin_digest(record + "a" * 64)
+
+
+def test_schema_root_requires_matching_editable_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert architecture._schema_root() == Path(__file__).resolve().parents[2] / "contracts"
+    foreign = tmp_path / "src/steward/gatecheck/architecture.py"
+    monkeypatch.setattr(architecture, "__file__", str(foreign))
+    assert architecture._schema_root() == architecture.files("steward").joinpath("_contracts")
+
 
 _PROFILE = """\
 profile: test
@@ -299,7 +329,7 @@ def test_arch_bundle_with_matching_report_exits_zero_at_authoring(
     assert "GC-ARCH" not in result.output
 
 
-@pytest.mark.parametrize("resource", ["_MANIFEST_SCHEMA_PATH", "_REPORT_SCHEMA_PATH"])
+@pytest.mark.parametrize("resource", ["intended-graph", "conformance-report"])
 @pytest.mark.parametrize(
     "content", [None, "{", '{"type": "bogus"}'], ids=["missing", "json", "schema"]
 )
@@ -312,10 +342,17 @@ def test_broken_arch_resource_is_a_config_error(
     content: str | None,
 ) -> None:
     profile, spec = _arch_bundle(tmp_path)
-    broken = tmp_path / "broken-schema.json"
+    contracts = tmp_path / "contracts"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "contracts", contracts)
+    broken = contracts / f"prograph-{resource}/v1/schema.json"
     if content is not None:
         broken.write_text(content, encoding="utf-8")
-    monkeypatch.setattr(architecture, resource, broken)
+        broken.with_name("PIN").write_text(
+            f"sha256: {hashlib.sha256(broken.read_bytes()).hexdigest()}\n"
+        )
+    else:
+        broken.unlink()
+    monkeypatch.setattr(architecture, "_schema_root", lambda: contracts)
     result = runner.invoke(
         app,
         [
@@ -330,7 +367,9 @@ def test_broken_arch_resource_is_a_config_error(
     )
     assert result.exit_code == 2, result.output
     assert "config error:" in result.output
-    assert "broken-schema.json" in result.output
+    assert str(broken) in result.output
+    assert "SHA-256 mismatch" not in result.output
+    assert "Traceback" not in result.output
 
 
 def test_arch_bundle_missing_report_exits_one_with_conformance_finding(

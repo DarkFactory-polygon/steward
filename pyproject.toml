@@ -32,6 +32,8 @@ packages = ["src/steward"]
 
 # Ship the pinned inputs of GC-ARCH without maintaining another source copy.
 [tool.hatch.build.targets.wheel.force-include]
+"contracts/prograph-intended-graph/v1/PIN" = "steward/_contracts/prograph-intended-graph/v1/PIN"
+"contracts/prograph-conformance-report/v1/PIN" = "steward/_contracts/prograph-conformance-report/v1/PIN"
 "contracts/prograph-intended-graph/v1/schema.json" = "steward/_contracts/prograph-intended-graph/v1/schema.json"
 "contracts/prograph-conformance-report/v1/schema.json" = "steward/_contracts/prograph-conformance-report/v1/schema.json"
 
