@@ -1024,7 +1024,7 @@ product decision record (и наоборот). Как approved proposal стан
       см. пункт выше) и от плана §13 отличается, поэтому вероятная правка —
       списать план §13 как исполненный и сослаться на фактический состав, а не
       примирять две записи про #155.
-- [ ] Контрактная таблица §9 требует кода 0/1 там, где порог выходит кодом 2 @owner:github:andrei-shtanakov @id:review-eval-contract-table-missing-field @epic:eco.codex-review-rollout
+- [x] Контрактная таблица §9 требует кода 0/1 там, где порог выходит кодом 2 @owner:github:andrei-shtanakov @id:review-eval-contract-table-missing-field @epic:eco.codex-review-rollout
       Подтверждено адъюдикацией 2026-09-18 (`D-…-162-3`, находка ревью PR #162,
       в спеке НЕ исправлена): §9 велит прогнать через настоящий
       `apply-threshold.sh` таблицу, где «каждое поле по отдельности пустое /
