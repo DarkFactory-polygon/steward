@@ -30,6 +30,15 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --dev
       - run: uv run pytest -q
+      - name: Check GC-ARCH from the installed wheel
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/steward-wheel
+        run: |
+          uv build --out-dir "$RUNNER_TEMP/dist"
+          uv sync --frozen --no-dev --no-install-project
+          python="$UV_PROJECT_ENVIRONMENT/bin/python"
+          uv pip install --python "$python" --no-deps "$RUNNER_TEMP"/dist/*.whl
+          "$python" -I scripts/check_prograph_wheel.py
 
   gate-check:
     # WS-002 dogfood: lint steward's own governance bundle on every PR.
