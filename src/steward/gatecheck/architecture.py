@@ -26,10 +26,13 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, distribution
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import jsonschema
 import yaml
@@ -63,16 +66,31 @@ def _schema_root() -> Traversable:
     packaged = files("steward").joinpath("_contracts")
     if packaged.is_dir():
         return packaged
-    # Editable installs use the pinned copies in the Steward checkout.
-    src = Path(__file__).resolve().parents[2]
-    if src.name == "src" and (src.parent / "pyproject.toml").is_file():
-        return src.parent / "contracts"
-    return packaged  # Missing wheel resources must surface as a config error.
+    try:
+        metadata = json.loads(distribution("steward").read_text("direct_url.json") or "{}")
+        if metadata.get("dir_info", {}).get("editable") is not True:
+            return packaged
+        url = urlsplit(metadata["url"])
+        if (url.scheme, url.netloc, url.query, url.fragment) != ("file", "", "", ""):
+            return packaged
+        root = Path(unquote(url.path, errors="strict"))
+        if (
+            root.is_absolute()
+            and (root / "src/steward").resolve() == Path(__file__).resolve().parents[1]
+        ):
+            return root / "contracts"
+    except (
+        PackageNotFoundError,
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        RuntimeError,
+    ):
+        pass
+    return packaged
 
-
-_SCHEMA_DIR = _schema_root()
-_MANIFEST_SCHEMA_PATH = _SCHEMA_DIR.joinpath("prograph-intended-graph", "v1", "schema.json")
-_REPORT_SCHEMA_PATH = _SCHEMA_DIR.joinpath("prograph-conformance-report", "v1", "schema.json")
 
 _EVIDENCE_COLLECTIONS = ("components", "interfaces", "constraints")
 
@@ -180,11 +198,34 @@ class ArchSchemaError(Exception):
     """Steward's own schema resource is missing or invalid."""
 
 
-def _load_schema(path: Traversable) -> dict:
+def _pin_digest(text: str) -> str:
+    records = [
+        line
+        for line in text.splitlines()
+        if ":" in line and line.partition(":")[0].strip() == "sha256"
+    ]
+    if len(records) != 1 or not re.fullmatch(r"sha256: [0-9a-f]{64}", records[0]):
+        raise ValueError("expected one canonical sha256 record")
+    return records[0].removeprefix("sha256: ")
+
+
+def _load_schema(name: str) -> dict:
+    directory = _schema_root().joinpath("prograph-" + name, "v1")
+    path = directory.joinpath("schema.json")
+    pin = directory.joinpath("PIN")
     try:
-        schema = json.loads(path.read_text(encoding="utf-8"))
+        digest = _pin_digest(pin.read_bytes().decode("utf-8"))
+    except (OSError, ValueError) as err:
+        raise ArchSchemaError(f"cannot load arch PIN {pin}: {err}") from err
+    try:
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("SHA-256 mismatch")
+        schema = json.loads(raw.decode("utf-8"))
         jsonschema.Draft202012Validator.check_schema(schema)
-    except (OSError, ValueError, jsonschema.SchemaError) as err:
+    except jsonschema.SchemaError as err:
+        raise ArchSchemaError(f"invalid arch schema {path}: {err.message}") from err
+    except (OSError, ValueError) as err:
         raise ArchSchemaError(f"cannot load arch schema {path}: {err}") from err
     return schema
 
@@ -224,7 +265,7 @@ def check_arch_schema(arch: ArchBundle) -> list[Finding]:
                 f"manifest is not JSON-representable: {err}",
             )
         ]
-    validator = jsonschema.Draft202012Validator(_load_schema(_MANIFEST_SCHEMA_PATH))
+    validator = jsonschema.Draft202012Validator(_load_schema("intended-graph"))
     errors = sorted(
         validator.iter_errors(canonical),
         key=lambda e: list(map(str, e.absolute_path)),
@@ -422,7 +463,7 @@ def load_arch_policy(path: Path, stage: str) -> ArchPolicy:
 
 def _check_report_schema(report_doc: object, report_rel: str) -> list[Finding]:
     """Validate ``report_doc`` against the vendored conformance-report/v1 schema."""
-    validator = jsonschema.Draft202012Validator(_load_schema(_REPORT_SCHEMA_PATH))
+    validator = jsonschema.Draft202012Validator(_load_schema("conformance-report"))
     errors = sorted(
         validator.iter_errors(_as_json_types(report_doc)),
         key=lambda e: list(map(str, e.absolute_path)),
