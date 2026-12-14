@@ -27,6 +27,8 @@ import datetime as dt
 import hashlib
 import json
 from dataclasses import dataclass
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 
 import jsonschema
@@ -44,6 +46,7 @@ __all__ = [
     "ArchBundle",
     "ArchPolicy",
     "ArchPolicyError",
+    "ArchSchemaError",
     "collect_arch_bundle",
     "check_arch_schema",
     "check_arch_evidence",
@@ -54,9 +57,22 @@ __all__ = [
 ARCH_MANIFEST = "intended-graph.yaml"
 ARCH_REPORT = "conformance-report.json"
 
-_SCHEMA_DIR = Path(__file__).resolve().parents[3] / "contracts"
-_MANIFEST_SCHEMA_PATH = _SCHEMA_DIR / "prograph-intended-graph" / "v1" / "schema.json"
-_REPORT_SCHEMA_PATH = _SCHEMA_DIR / "prograph-conformance-report" / "v1" / "schema.json"
+
+def _schema_root() -> Traversable:
+    # Prefer the wheel even when it was installed into another project's src/.
+    packaged = files("steward").joinpath("_contracts")
+    if packaged.is_dir():
+        return packaged
+    # Editable installs use the pinned copies in the Steward checkout.
+    src = Path(__file__).resolve().parents[2]
+    if src.name == "src" and (src.parent / "pyproject.toml").is_file():
+        return src.parent / "contracts"
+    return packaged  # Missing wheel resources must surface as a config error.
+
+
+_SCHEMA_DIR = _schema_root()
+_MANIFEST_SCHEMA_PATH = _SCHEMA_DIR.joinpath("prograph-intended-graph", "v1", "schema.json")
+_REPORT_SCHEMA_PATH = _SCHEMA_DIR.joinpath("prograph-conformance-report", "v1", "schema.json")
 
 _EVIDENCE_COLLECTIONS = ("components", "interfaces", "constraints")
 
@@ -160,8 +176,17 @@ def collect_arch_bundle(spec_dir: Path) -> ArchBundle | None:
     )
 
 
-def _load_schema(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+class ArchSchemaError(Exception):
+    """Steward's own schema resource is missing or invalid."""
+
+
+def _load_schema(path: Traversable) -> dict:
+    try:
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        jsonschema.Draft202012Validator.check_schema(schema)
+    except (OSError, ValueError, jsonschema.SchemaError) as err:
+        raise ArchSchemaError(f"cannot load arch schema {path}: {err}") from err
+    return schema
 
 
 def _as_json_types(doc: object) -> object:

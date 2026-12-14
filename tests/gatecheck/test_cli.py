@@ -6,8 +6,10 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
+from steward.gatecheck import architecture
 from steward.gatecheck.cli import app
 
 runner = CliRunner()
@@ -295,6 +297,40 @@ def test_arch_bundle_with_matching_report_exits_zero_at_authoring(
     )
     assert result.exit_code == 0, result.output
     assert "GC-ARCH" not in result.output
+
+
+@pytest.mark.parametrize("resource", ["_MANIFEST_SCHEMA_PATH", "_REPORT_SCHEMA_PATH"])
+@pytest.mark.parametrize(
+    "content", [None, "{", '{"type": "bogus"}'], ids=["missing", "json", "schema"]
+)
+def test_broken_arch_resource_is_a_config_error(
+    tmp_path: Path,
+    write_roles: Path,
+    write_role_assignments: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    content: str | None,
+) -> None:
+    profile, spec = _arch_bundle(tmp_path)
+    broken = tmp_path / "broken-schema.json"
+    if content is not None:
+        broken.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(architecture, resource, broken)
+    result = runner.invoke(
+        app,
+        [
+            "--act-mode",
+            "legacy",
+            str(spec),
+            "--profile",
+            str(profile),
+            "--no-fs",
+            str(_facts(tmp_path, {})),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "config error:" in result.output
+    assert "broken-schema.json" in result.output
 
 
 def test_arch_bundle_missing_report_exits_one_with_conformance_finding(
