@@ -1,0 +1,65 @@
+# OneDev port of .github/workflows/ci.yml.
+# Job name stays `test`: the merge gate requires a check with exactly this name.
+#
+# Not ported, still GitHub-only: the scheduled drift and freshness watches,
+# which read other repositories on GitHub with a token. charter-check runs
+# without --base here, so its comparison with the target branch (a deleted
+# charter, a changed workstream code) also stays with ci.yml.
+version: 53
+jobs:
+- name: test
+  steps:
+  - !CheckoutStep
+    name: checkout
+    cloneCredential: !DefaultCredential {}
+    withLfs: false
+    withSubmodules: false
+    condition: SUCCESSFUL
+  - !CommandStep
+    name: ruff, pyrefly, pytest, wheel, gate-check
+    runInContainer: true
+    # trixie: the review kit needs `git check-attr --source` (git 2.40).
+    image: ghcr.io/astral-sh/uv:trixie-slim
+    interpreter: !PosixInterpreter
+      shell: sh
+      commands: |
+        set -e
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends git jq >/dev/null
+        # Not as root: some tests need a file that cannot be read or written.
+        useradd --create-home ci
+        cp -a . /home/ci/repo
+        chown -R ci: /home/ci/repo
+        cd /home/ci/repo
+        cat > /tmp/checks.sh <<'EOF'
+        set -e
+        uv python install 3.12
+        export UV_PYTHON=3.12
+        uv sync --dev --locked
+        uv run ruff format --check .
+        uv run ruff check .
+        uv run pyrefly check
+        uv run pytest -q
+        # GC-ARCH from the installed wheel, as in ci.yml.
+        wheel=$(mktemp -d)
+        uv build --out-dir "$wheel/dist"
+        UV_PROJECT_ENVIRONMENT="$wheel/venv" uv sync --frozen --no-dev --no-install-project
+        uv pip install --python "$wheel/venv/bin/python" --no-deps "$wheel"/dist/*.whl
+        "$wheel/venv/bin/python" -I scripts/check_prograph_wheel.py
+        uv run gate-check --act-mode legacy --profile team spec/
+        uv run gate-check --act-mode legacy --profile team-exp workstreams/WS-005-gate-verdicts/spec/
+        uv run steward charter-check --repo-name steward
+        EOF
+        setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci sh /tmp/checks.sh
+    useTTY: false
+    runAs: '0:0'
+    condition: SUCCESSFUL
+  triggers:
+  - !BranchUpdateTrigger
+    branches: master
+    userMatch: anyone
+  - !PullRequestUpdateTrigger {}
+  retryCondition: never
+  maxRetries: 3
+  retryDelay: 30
+  timeout: 1800
