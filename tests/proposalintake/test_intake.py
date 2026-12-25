@@ -169,6 +169,41 @@ def test_unparseable_decision_rejects(tmp_path: Path) -> None:
     assert "INTAKE-UNPARSEABLE" in _errors(result)
 
 
+# UTF-16 LE BOM followed by text: not decodable as UTF-8.
+_NON_UTF8 = b"\xff\xfep\x00r\x00o\x00p\x00o\x00s\x00a\x00l\x00"
+
+
+def test_non_utf8_proposal_is_unparseable(tmp_path: Path) -> None:
+    bundle = _write_bundle(tmp_path / "pp", None, _clean_decisions())
+    (bundle / "proposal.yaml").write_bytes(_NON_UTF8)
+    result = check_intake(bundle)
+    assert not result.admitted
+    unparseable = [f for f in result.findings if f.rule_id == "INTAKE-UNPARSEABLE"]
+    assert [f.path for f in unparseable] == ["proposal.yaml"]
+    assert unparseable[0].severity == "error"
+
+
+def test_non_utf8_decision_is_unparseable_others_still_read(tmp_path: Path) -> None:
+    bundle = _write_bundle(tmp_path / "pp", _proposal(), _clean_decisions())
+    (bundle / "decisions" / "gd-000.yaml").write_bytes(_NON_UTF8)
+    result = check_intake(bundle)
+    assert not result.admitted
+    unparseable = [f for f in result.findings if f.rule_id == "INTAKE-UNPARSEABLE"]
+    assert [f.path for f in unparseable] == ["decisions/gd-000.yaml"]
+    # GD-001 and GD-002 were still read: both gates are satisfied, nothing else fails.
+    assert _errors(result) == {"INTAKE-UNPARSEABLE"}
+
+
+def test_cli_non_utf8_bundle_rejects_without_traceback(tmp_path: Path) -> None:
+    bundle = _write_bundle(tmp_path / "pp", _proposal(), _clean_decisions())
+    (bundle / "proposal.yaml").write_bytes(_NON_UTF8)
+    rej = runner.invoke(app, ["proposal-intake", str(bundle)])
+    assert rej.exit_code == 1, rej.output
+    assert rej.exception is None or isinstance(rej.exception, SystemExit)
+    assert "Traceback" not in rej.output
+    assert "INTAKE-UNPARSEABLE" in rej.output
+
+
 def test_missing_proposal_rejects(tmp_path: Path) -> None:
     result = check_intake(_write_bundle(tmp_path / "pp", None, _clean_decisions()))
     assert not result.admitted

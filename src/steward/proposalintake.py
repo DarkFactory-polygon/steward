@@ -84,7 +84,7 @@ def _load_schema(path: Path) -> dict:
 def _parse_yaml(path: Path) -> tuple[object | None, str | None]:
     try:
         return yaml.load(path.read_text(encoding="utf-8"), Loader=_PlainLoader), None
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         return None, str(exc)
 
 
