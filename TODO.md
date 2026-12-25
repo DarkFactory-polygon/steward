@@ -1001,7 +1001,7 @@ product decision record (и наоборот). Как approved proposal стан
       Работа — сплошное чтение диапазона и, если блокирующих находок больше
       нет, поднятие флага в `true`. До этого состав знаменателя надо называть
       при чтении отчёта (см. прозу выше).
-- [ ] Второй путь `_contradicted_gold` безусловен: верный gold чернится и выпадает из знаменателей recall @owner:github:andrei-shtanakov @id:review-eval-contradicted-gold-second-path @epic:eco.codex-review-rollout
+- [x] Второй путь `_contradicted_gold` безусловен: верный gold чернится и выпадает из знаменателей recall @owner:github:andrei-shtanakov @id:review-eval-contradicted-gold-second-path @epic:eco.codex-review-rollout
       Подтверждено адъюдикацией 2026-09-18 как живой дефект шипнутого кода
       (`D-…-168-1`, находка ревью PR #168, в master НЕ исправлена). Первый путь
       проверяет `file_lines(defect.file) is not None` и потому корректен; второй
