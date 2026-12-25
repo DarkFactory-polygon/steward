@@ -24,6 +24,28 @@ steward — тонкий слой поверх spec-runner/Maestro: провод
 `project.yaml` в корне — contract-check artifact, а не runtime config: он
 должен оставаться byte-equal выводу `steward-compile project-yaml`.
 
+## Запуск GC-ARCH
+
+Для проверки бандлов с `intended-graph.yaml` установите Steward из wheel или
+в режиме editable. Следующие команды устанавливают Steward из текущего
+checkout и проверяют пример WS-005. Запускайте их из корня репозитория.
+
+```bash
+uv sync --frozen --dev
+uv run --frozen gate-check --act-mode legacy --profile team-exp --candidate workstreams/WS-005-gate-verdicts/spec/
+```
+
+Режим `--candidate` пропускает сверку снимка с историей Git (D9).
+
+Wheel содержит схемы Prograph и их PIN. В режиме editable Steward читает
+`contracts/` из того checkout, которому соответствует загруженный пакет.
+Одного `PYTHONPATH=…/steward/src` для GC-ARCH недостаточно. Если он перекрывает
+установку, уберите этот путь из `PYTHONPATH` и повторите запуск. Когда источник
+схем подтвердить нельзя, проверка завершается с кодом 2.
+
+Steward сравнивает SHA-256 схемы с её PIN. Согласованную замену обоих файлов
+эта проверка не обнаружит. Подлинность пакета нужно проверять отдельно.
+
 ## Профиль `team` — 8 гейтов sdd схлопнуты в 5 авторинговых + 3 исполнительных
 
 Andrei: «8 — много, буквального копирования не имел в виду». Свёртка:
