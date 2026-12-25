@@ -56,7 +56,8 @@ class WaiverFinding:
 def load_waivers(directory: Path, *, strict: bool = False) -> list[Waiver]:
     """Parse every ``*.md`` waiver under ``directory`` (missing dir → empty).
 
-    Files without frontmatter or with missing fields are skipped — a waiver
+    Unreadable files (I/O errors, not valid UTF-8), files without
+    frontmatter or with missing fields are skipped — a waiver
     that does not parse must never accidentally waive anything (fail-closed).
     With ``strict=True`` such files raise instead, for authoring-time checks.
     """
@@ -67,7 +68,7 @@ def load_waivers(directory: Path, *, strict: bool = False) -> list[Waiver]:
         try:
             text = path.read_text(encoding="utf-8")
             meta, _ = split_frontmatter(text)
-        except (OSError, yaml.YAMLError) as exc:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             if strict:
                 raise ValueError(f"{path}: unreadable waiver: {exc}") from exc
             continue
