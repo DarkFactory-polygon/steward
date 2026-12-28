@@ -257,6 +257,40 @@ def test_json_format_shape(tmp_path: Path, write_roles: Path, write_role_assignm
     assert payload["delegated"] == []
 
 
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_non_utf8_bundle_file_is_a_finding_not_a_crash(
+    tmp_path: Path, write_roles: Path, write_role_assignments: Path, fmt: str
+) -> None:
+    profile, spec = _bundle(tmp_path)
+    (spec / "bad.md").write_bytes(b"\xff\xfe-\x00-\x00-\x00\n\x00")
+    facts = _facts(tmp_path, {})
+    result = runner.invoke(
+        app,
+        [
+            "--act-mode",
+            "legacy",
+            str(spec),
+            "--profile",
+            str(profile),
+            "--no-fs",
+            str(facts),
+            "--format",
+            fmt,
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Traceback" not in result.output
+    if fmt == "json":
+        payload = json.loads(result.output)
+        assert [(f["rule_id"], f["artifact"]) for f in payload["findings"]] == [
+            ("GC-META", "bad.md")
+        ]
+    else:
+        assert "GC-META" in result.output
+        assert "bad.md" in result.output
+
+
 # --- GC-ARCH-* wiring (Task 4) -----------------------------------------------
 #
 # profiles/arch-policy.yaml is loaded from a cwd-relative path by cli.py — these

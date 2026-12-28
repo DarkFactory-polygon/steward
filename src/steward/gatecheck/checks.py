@@ -257,7 +257,9 @@ def collect_bundle(
 
     Unmanaged files (no frontmatter / no spec_stage) pass through untouched
     (REQ-208). A managed stage the profile does not know is a warning; two
-    artifacts claiming the same node is an error.
+    artifacts claiming the same node is an error. A file that cannot be read
+    or is not valid UTF-8 is a ``GC-META`` error, not an unmanaged file —
+    whether it has frontmatter cannot be told — and the scan goes on.
 
     ``act_mode`` is the caller's admission result and has no default (R-M0-5).
     Under ``legacy`` the obvious-contradiction detector runs
@@ -274,7 +276,15 @@ def collect_bundle(
 
     for path in sorted(spec_dir.rglob("*.md")):
         rel = path.relative_to(spec_dir).as_posix()
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as err:
+            # Not unmanaged either: nobody can tell whether it has frontmatter.
+            findings.append(Finding("error", "GC-META", rel, f"not valid UTF-8: {err}"))
+            continue
+        except OSError as err:
+            findings.append(Finding("error", "GC-META", rel, f"cannot read file: {err}"))
+            continue
         try:
             meta = parse_artifact(text)
         except MetaError as err:
