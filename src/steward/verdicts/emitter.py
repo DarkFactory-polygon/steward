@@ -12,7 +12,8 @@ Design decisions this module implements:
   findings). Classification into pass/blocked/no-data/unreadable/stale/
   unresolvable is the reader's job; the file never asserts its own freshness.
 - ARCH-D4: the file is rewritten whole on every emitting run — no append across
-  runs. The write is atomic (temp + ``os.replace``) so a crashed run never
+  runs. The write is atomic and durable (temp + fsync + ``os.replace`` +
+  fsync of the directory) so a crashed run never
   leaves a torn file *by our doing*; a torn file is still a reader-side
   'unreadable' case (BEH-08), not a trusted state.
 - Fail-closed covers the instrument: the header pins ``source_commit`` and a
@@ -215,10 +216,28 @@ def _atomic_write_jsonl(path: Path, records: list[dict]) -> None:
         # файла (Codex-гейт на PR #109).
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(payload)
+            # Байты должны лечь на диск ДО переименования: иначе после потери
+            # питания новое имя может указывать на пустой/обрезанный файл.
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp_name, path)
     except BaseException:
+        # До `os.replace` прежний gate_verdicts.jsonl не тронут — убираем
+        # только временный файл.
         Path(tmp_name).unlink(missing_ok=True)
         raise
+    # Переименование уже состоялось: новый файл полон и остаётся на месте.
+    # Ошибка fsync каталога (долговечность самой записи каталога)
+    # пробрасывается вызывающему — откатывать полный файл незачем.
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _git(cwd: Path, *args: str) -> str | None:

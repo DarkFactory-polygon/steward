@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -348,4 +350,134 @@ def test_emitted_bytes_are_lf_only_and_verify_from_disk(tmp_path: Path) -> None:
     _emit(repo, spec)
     raw = (repo / ".steward" / "gate_verdicts.jsonl").read_bytes()
     assert b"\r" not in raw
+    assert verify_chain(raw.decode("utf-8")).status == "chained"
+
+
+# DFY-54 (TODO `verdicts-emitter-fsync-debt`): the write is durable, not only
+# atomic — fsync of the temp file, then os.replace, then fsync of the directory.
+
+
+def _fsync_kind(fd: int) -> str:
+    return "fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file"
+
+
+def _emit_raw(spec: Path) -> Path:
+    graph = load_profile_data(_PROFILE, ROLES)
+    artifacts, findings = collect_bundle(graph, spec, act_mode="legacy")
+    return emit_verdicts(graph, artifacts, findings, spec, CATALOG, statuses=LEGACY_STATUSES)
+
+
+def _leftover_tmp(repo: Path) -> list[Path]:
+    return sorted((repo / ".steward").glob("*.tmp"))
+
+
+def test_write_fsyncs_file_then_replaces_then_fsyncs_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = _repo(tmp_path)
+    events: list[str] = []
+    file_sizes: list[int] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fake_fsync(fd: int) -> None:
+        kind = _fsync_kind(fd)
+        if kind == "fsync-file":
+            file_sizes.append(os.fstat(fd).st_size)  # buffered bytes already flushed
+        events.append(kind)
+        real_fsync(fd)
+
+    def fake_replace(src: str, dst: str | Path) -> None:
+        events.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fake_fsync)
+    monkeypatch.setattr(os, "replace", fake_replace)
+    out = _emit_raw(spec)
+
+    assert events == ["fsync-file", "replace", "fsync-dir"]
+    assert file_sizes == [out.stat().st_size]
+    assert _leftover_tmp(repo) == []
+
+
+def test_file_fsync_failure_keeps_previous_file_and_removes_tmp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = _repo(tmp_path)
+    out = _emit_raw(spec)
+    previous = out.read_bytes()
+    real_fsync = os.fsync
+
+    def fake_fsync(fd: int) -> None:
+        if _fsync_kind(fd) == "fsync-file":
+            raise OSError(5, "simulated EIO on file fsync")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fake_fsync)
+    with pytest.raises(EmitError, match="simulated EIO on file fsync"):
+        _emit_raw(spec)
+
+    assert out.read_bytes() == previous
+    assert _leftover_tmp(repo) == []
+
+
+def test_directory_fsync_failure_is_reported_and_new_file_stays_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from steward.verdicts.chain import verify_chain
+
+    repo, spec = _repo(tmp_path)
+    out = repo / ".steward" / "gate_verdicts.jsonl"
+    out.parent.mkdir()
+    out.write_bytes(b"previous run\n")
+    real_fsync, real_replace = os.fsync, os.replace
+    calls: list[str] = []
+    staged: list[bytes] = []
+
+    def fake_fsync(fd: int) -> None:
+        kind = _fsync_kind(fd)
+        calls.append(kind)
+        if kind == "fsync-dir":
+            raise OSError(5, "simulated EIO on directory fsync")
+        real_fsync(fd)
+
+    def fake_replace(src: str, dst: str | Path) -> None:
+        # The complete serialized output, as it stands right before publication.
+        staged.append(Path(src).read_bytes())
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fake_fsync)
+    monkeypatch.setattr(os, "replace", fake_replace)
+    with pytest.raises(EmitError, match="simulated EIO on directory fsync"):
+        _emit_raw(spec)
+
+    assert calls == ["fsync-file", "fsync-dir"]
+    assert len(staged) == 1
+    raw = out.read_bytes()
+    # Byte equality catches loss of any record (verify_chain cannot see a
+    # truncated tail).
+    assert raw == staged[0]
+    # Independent of the serializer: the last record ends with LF too.
+    assert raw.endswith(b"\n")
+    records = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
+    assert records[0]["kind"] == "header"
+    assert sum(r["kind"] == "artifact" for r in records) == 2
+    assert verify_chain(raw.decode("utf-8")).status == "chained"
+    assert _leftover_tmp(repo) == []
+
+
+def test_durable_write_keeps_the_serialized_bytes(tmp_path: Path) -> None:
+    # The fsync steps must not alter the bytes: on disk is exactly what the
+    # hash chain was computed over.
+    from steward.verdicts.chain import serialize_chained, verify_chain
+    from steward.verdicts.emitter import _atomic_write_jsonl
+
+    records: list[dict] = [
+        {"kind": "header", "schema_version": "1", "note": "ünïcödé"},
+        {"kind": "artifact", "path": "spec/a.md"},
+        {"kind": "finding", "gate_id": "GC-X", "message": "line\nbreak"},
+    ]
+    out = tmp_path / ".steward" / "gate_verdicts.jsonl"
+    _atomic_write_jsonl(out, records)
+    raw = out.read_bytes()
+    assert raw == serialize_chained(records).encode("utf-8")
     assert verify_chain(raw.decode("utf-8")).status == "chained"
