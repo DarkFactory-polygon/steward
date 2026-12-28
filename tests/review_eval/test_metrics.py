@@ -20,12 +20,13 @@ import pytest
 
 from steward.review_eval.cache import CacheUnavailable
 from steward.review_eval.corpus import Annotation, Case, Defect, Match, NonDefect
-from steward.review_eval.matcher import Prediction, match, normalize_path
+from steward.review_eval.matcher import MatchResult, Prediction, match, normalize_path
 from steward.review_eval.metrics import (
     CI_METRICS,
     CaseEval,
     Metric,
     MetricsError,
+    _contradicted_gold,
     bootstrap_ci,
     compare,
     evaluate_case,
@@ -817,6 +818,136 @@ def test_gold_file_missing_on_an_absent_file_is_a_normal_miss(tmp_path: Path) ->
     assert ev.contradicted_gold == ()
     summary = metrics_for_variant([ev])
     assert fraction_of(summary, "blocking_recall") == (0, 1)
+
+
+def _aliased_file_missing_gold(kind: str = "file-missing") -> Defect:
+    """Gold «нет `app/gone.py`» с алиасом `app/alias.py` в `match.files`."""
+    return Defect(
+        id="D-steward-1-2",
+        severity="major",
+        file="app/gone.py",
+        line_hint=0,
+        scenario="сценарий",
+        evidence=(),
+        match=Match(files=("app/gone.py", "app/alias.py"), line_window=5, keywords_any=("boom",)),
+        kind=kind,
+    )
+
+
+def test_refuted_finding_on_an_existing_alias_does_not_contradict_a_correct_gold(
+    tmp_path: Path,
+) -> None:
+    """Находка назвала существующий алиас, а собственный `file` gold отсутствует.
+
+    Находка опровергнута верно: её путь на head есть. Но назначение на gold
+    шло через алиас из `match.files`, а сам gold говорит о другом пути — и тот
+    на head действительно отсутствует. Разметка верна; объявить её
+    противоречащей значило бы выкинуть дефект из знаменателей recall.
+    """
+    case = make_case(defects=[_aliased_file_missing_gold()])
+    write_run(
+        tmp_path,
+        verdict={"findings": [file_missing_finding(file="app/alias.py")], "note": "ok"},
+    )
+
+    def file_lines(path: str) -> int | None:
+        return 12 if path == "app/alias.py" else None
+
+    ev = evaluate_case(case, result_for(case), tmp_path, file_lines=file_lines)
+
+    assert ev.match is not None
+    assert ev.match.assigned == {0: "D-steward-1-2"}
+    assert ev.refuted == (0,)
+    assert ev.contradicted_gold == ()
+
+    summary = metrics_for_variant([ev])
+    assert fraction_of(summary, "blocking_recall")[1] == 1
+    assert fraction_of(summary, "contradicted_gold_count") == (0, 1)
+
+
+def test_refuted_finding_on_an_alias_still_contradicts_a_gold_whose_file_exists(
+    tmp_path: Path,
+) -> None:
+    """Собственный `file` gold на head есть — gold противоречит дереву, как прежде."""
+    case = make_case(defects=[_aliased_file_missing_gold()])
+    write_run(
+        tmp_path,
+        verdict={"findings": [file_missing_finding(file="app/alias.py")], "note": "ok"},
+    )
+
+    ev = evaluate_case(case, result_for(case), tmp_path, file_lines=lambda path: 12)
+
+    assert ev.refuted == (0,)
+    assert ev.contradicted_gold == ("D-steward-1-2",)
+
+
+def _assigned_only(defect_id: str) -> MatchResult:
+    """Итог матчинга, где находка 0 назначена `defect_id` — и больше ничего."""
+    return MatchResult(
+        assigned={0: defect_id},
+        duplicates={},
+        known_fp={},
+        unlabeled=(),
+        ambiguous=(),
+        unmatched_defects=(),
+    )
+
+
+def test_gold_reached_only_through_the_assigned_finding_is_marked_when_its_file_exists() -> None:
+    """Вторая сторона сама по себе: gold не `file-missing`, первая его пропускает.
+
+    Матчер такого назначения не делает, но вторая сторона существует ровно для
+    случая «назначение состоялось, а `kind` gold иной» — и там проверка
+    собственного `file` обязана пропускать существующий файл.
+    """
+    gold = _aliased_file_missing_gold(kind="defect")
+    case = make_case(defects=[gold])
+
+    contradicted = _contradicted_gold(case, (0,), _assigned_only(gold.id), lambda path: 12)
+
+    assert contradicted == ("D-steward-1-2",)
+
+
+def test_gold_reached_only_through_the_assigned_finding_is_kept_when_its_file_is_absent() -> None:
+    """Та же вторая сторона: собственного `file` нет — gold не помечается."""
+    gold = _aliased_file_missing_gold(kind="defect")
+    case = make_case(defects=[gold])
+
+    def file_lines(path: str) -> int | None:
+        return 12 if path == "app/alias.py" else None
+
+    contradicted = _contradicted_gold(case, (0,), _assigned_only(gold.id), file_lines)
+
+    assert contradicted == ()
+
+
+def test_contradicted_gold_lets_cache_unavailable_escape_from_the_assigned_side() -> None:
+    """`CacheUnavailable` на второй стороне уходит наружу, а не глотается."""
+    gold = _aliased_file_missing_gold(kind="defect")
+    case = make_case(defects=[gold])
+
+    def unavailable(path: str) -> int | None:
+        raise CacheUnavailable("кэша нет")
+
+    with pytest.raises(CacheUnavailable):
+        _contradicted_gold(case, (0,), _assigned_only(gold.id), unavailable)
+
+
+def test_evaluate_case_contradicts_nothing_when_the_cache_is_unavailable(tmp_path: Path) -> None:
+    """Через `evaluate_case`: кэша нет — gold не помечается, прогон `evidence_unchecked`."""
+    case = make_case(defects=[_aliased_file_missing_gold()])
+    write_run(
+        tmp_path,
+        verdict={"findings": [file_missing_finding(file="app/alias.py")], "note": "ok"},
+    )
+
+    def unavailable(path: str) -> int | None:
+        raise CacheUnavailable("кэша нет")
+
+    ev = evaluate_case(case, result_for(case), tmp_path, file_lines=unavailable)
+
+    assert ev.evidence_unchecked is True
+    assert ev.contradicted_gold == ()
 
 
 def test_line_level_gold_is_never_contradicted_by_an_existing_file(tmp_path: Path) -> None:

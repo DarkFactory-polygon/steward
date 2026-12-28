@@ -134,6 +134,29 @@ def test_invalid_yaml_frontmatter_strict_message_is_accurate(tmp_path: Path) -> 
         load_waivers(d, strict=True)
 
 
+def _write_bytes(tmp_path: Path, name: str, data: bytes) -> Path:
+    d = tmp_path / "waivers"
+    d.mkdir(exist_ok=True)
+    (d / name).write_bytes(data)
+    return d
+
+
+def test_non_utf8_waiver_is_skipped_by_default(tmp_path: Path) -> None:
+    # DFY-51: a UTF-16 BOM (ff fe) is not valid UTF-8 — the file must be
+    # skipped, not end the whole load with a traceback, and never waive.
+    _write_bytes(tmp_path, "a-bad.md", b"\xff\xfe" + VALID.encode("utf-16-le"))
+    d = _write(tmp_path, "steward.gate_check-ccccccc.md", VALID)
+    waivers = load_waivers(d)
+    assert [Path(w.path).name for w in waivers] == ["steward.gate_check-ccccccc.md"]
+
+
+def test_non_utf8_waiver_strict_names_the_file(tmp_path: Path) -> None:
+    d = _write_bytes(tmp_path, "a-bad.md", b"\xff\xfe" + VALID.encode("utf-16-le"))
+    _write(tmp_path, "steward.gate_check-ccccccc.md", VALID)
+    with pytest.raises(ValueError, match=r"a-bad\.md: unreadable waiver"):
+        load_waivers(d, strict=True)
+
+
 def test_waiver_with_short_sha_is_finding(tmp_path: Path, model) -> None:
     # Regression (Copilot, PR #8): consumers compare full 40-hex SHAs; a short
     # sha can only ever produce a misleading result.

@@ -628,6 +628,15 @@ def _contradicted_gold(
     знаменателе recall. Сторона предсказаний осталась — она ловит случай, когда
     назначение состоялось, а `kind` gold по какой-то причине иной.
 
+    **На обеих сторонах проверяется собственный `file` дефекта.** Опровергнутая
+    находка доказывает только, что существует **её** путь, а матчер назначает
+    её gold по любому пути из `match.files`. Если находка назвала существующий
+    алиас, а собственный `file` дефекта на head и правда отсутствует, gold
+    верен: объявить его противоречащим значило бы выкинуть верную разметку из
+    знаменателей recall и держать вариант вне `status: ok`. Поэтому
+    назначенный gold добавляется, только если `file_lines(defect.file)` его
+    находит — тем же сырым путём, что и на первой стороне.
+
     Источник фактов недоступен (`CacheUnavailable`) — исключение уходит наружу
     к вызывающему, и там прогон помечается `evidence_unchecked`: сверять gold
     было нечем, и объявлять его противоречащим нельзя.
@@ -642,7 +651,17 @@ def _contradicted_gold(
         if file_lines(defect.file) is not None:
             ids.add(defect.id)
     if matched is not None:
-        ids.update(matched.assigned[pos] for pos in refuted if pos in matched.assigned)
+        by_id = {defect.id: defect for defect in case.defects}
+        for pos in refuted:
+            defect_id = matched.assigned.get(pos)
+            if defect_id is None or defect_id in ids:
+                continue
+            defect = by_id.get(defect_id)
+            # Собственный `file` дефекта, а не путь находки: находка могла
+            # назвать существующий алиас из `match.files`. Путь сырой — по той
+            # же причине, что выше.
+            if defect is not None and file_lines(defect.file) is not None:
+                ids.add(defect_id)
     return tuple(sorted(ids))
 
 
