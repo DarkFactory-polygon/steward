@@ -1037,7 +1037,7 @@ product decision record (и наоборот). Как approved proposal стан
       Правка — привести формулировку §9 к тому, что реализовано (две таблицы с
       разными контрактами), иначе следующий автор будет искать несуществующее
       расхождение кода с спекой.
-- [ ] `corpus candidates` умеет только ПОСЛЕДНЕЕ ревью ai-prosto — кейс с настоящим блокирующим дефектом им не собрать @owner:github:andrei-shtanakov @id:review-eval-candidates-review-round @epic:eco.codex-review-rollout
+- [x] `corpus candidates` умеет только ПОСЛЕДНЕЕ ревью ai-prosto — кейс с настоящим блокирующим дефектом им не собрать @owner:github:andrei-shtanakov @id:review-eval-candidates-review-round @epic:eco.codex-review-rollout
       Вскрыто разметкой 2026-09-18 при доборе корпуса. Закономерность, а не
       случай: PR, где ревьюер нашёл РЕАЛЬНЫЙ major, — это ровно тот PR, где
       автор его принял и починил до мержа, поэтому последний раунд ревью там
@@ -1051,6 +1051,9 @@ product decision record (и наоборот). Как approved proposal стан
       раунда. Просится опция вида `--review-id`/`--round`: брать тело и маркер
       выбранного ревью, `commits_after` считать от него же. Не сделано в
       разметке сознательно — это правка продуктового кода, а не данных.
+      Сделано (DFY-59): `--review-id <id>` — ревью выбирается один раз
+      (`candidates.select_review`), из него берутся находки, голова, база и
+      `commits_after`; неизвестный id и раннее ревью без маркера — код 2.
 - [ ] `corpus materialize` без локального чекаута соседа уходит в сеть с @owner:github:andrei-shtanakov @blocked_by:todo://steward/review-kit-eval-harness @id:review-eval-materialize-network-git-config @epic:eco.codex-review-rollout
       `scrubbed_git_env(None)` — тот же пин `GIT_CONFIG_GLOBAL`/
       `GIT_CONFIG_SYSTEM=/dev/null`, что и у чтения дерева ради
