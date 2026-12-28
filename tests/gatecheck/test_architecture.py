@@ -5,7 +5,10 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from pathlib import Path
+
+import pytest
 
 from steward.gatecheck.architecture import (
     ArchPolicyError,
@@ -247,6 +250,13 @@ def test_load_arch_policy_unknown_stage_is_config_error() -> None:
         raise AssertionError("expected ArchPolicyError")
     except ArchPolicyError:
         pass
+
+
+def test_load_arch_policy_non_utf8_is_config_error(tmp_path: Path) -> None:
+    bad = tmp_path / "arch-policy.yaml"
+    bad.write_bytes(b"\xff\xfes\x00t\x00")
+    with pytest.raises(ArchPolicyError, match=re.escape(str(bad))):
+        load_arch_policy(bad, "authoring")
 
 
 def test_load_arch_policy_unknown_vocabulary_is_config_error(tmp_path: Path) -> None:

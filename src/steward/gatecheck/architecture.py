@@ -371,7 +371,7 @@ def load_arch_policy(path: Path, stage: str) -> ArchPolicy:
     """
     try:
         raw_text = path.read_text(encoding="utf-8")
-    except OSError as err:
+    except (OSError, UnicodeDecodeError) as err:
         raise ArchPolicyError(f"cannot read arch policy file {path}: {err}") from err
     try:
         doc = yaml.safe_load(raw_text)

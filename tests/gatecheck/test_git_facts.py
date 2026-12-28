@@ -12,6 +12,7 @@ silent "no changes".
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -91,6 +92,14 @@ def test_injected_facts_parses_valid_approvals(tmp_path: Path) -> None:
     assert len(approvals) == 2
     assert approvals[0] == Approval(identity="github:alice")
     assert approvals[1] == Approval(identity="github:bob")
+
+
+def test_injected_facts_rejects_non_utf8_file(tmp_path: Path) -> None:
+    """A facts file that is not valid UTF-8 is a FactsError naming the path."""
+    path = tmp_path / "facts.json"
+    path.write_bytes(b"\xff\xfe{\x00}\x00")
+    with pytest.raises(FactsError, match=re.escape(str(path))):
+        InjectedGitFacts.from_file(path)
 
 
 def test_injected_facts_rejects_approvals_without_identity(tmp_path: Path) -> None:

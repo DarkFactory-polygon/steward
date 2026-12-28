@@ -1,5 +1,6 @@
 """Tests for the profile loader and SpecGraph (WS-001, REQ-201)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -196,6 +197,26 @@ def test_load_profile_reads_file(tmp_path) -> None:
     assert set(graph.nodes) == {"a", "b"}
     assert graph.nodes["b"].upstream == ("a",)
     assert graph.nodes["b"].owner_role == "qa"
+
+
+def test_load_profile_non_utf8_raises_profile_error(tmp_path) -> None:
+    profile_path = tmp_path / "bom16.yaml"
+    profile_path.write_bytes(b"\xff\xfep\x00r\x00")
+    with pytest.raises(ProfileError, match=re.escape(str(profile_path))):
+        load_profile(profile_path, roles_catalog=CATALOG)
+
+
+def test_load_profile_broken_yaml_raises_profile_error(tmp_path) -> None:
+    profile_path = tmp_path / "broken.yaml"
+    profile_path.write_text("a: [", encoding="utf-8")
+    with pytest.raises(ProfileError, match=re.escape(str(profile_path))):
+        load_profile(profile_path, roles_catalog=CATALOG)
+
+
+def test_load_profile_unreadable_raises_profile_error(tmp_path) -> None:
+    # A directory in place of the file: read_text raises an OSError.
+    with pytest.raises(ProfileError, match=re.escape(str(tmp_path))):
+        load_profile(tmp_path, roles_catalog=CATALOG)
 
 
 def test_canonical_owner_role_loads() -> None:

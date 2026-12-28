@@ -90,8 +90,15 @@ def load_profile(path: str | Path, roles_catalog: RolesCatalog) -> SpecGraph:
     The roles catalog is passed explicitly — this module never resolves
     profiles/roles.yaml from the filesystem itself (DEC-007 D2).
     """
-    text = Path(path).read_text(encoding="utf-8")
-    return load_profile_data(yaml.safe_load(text), roles_catalog)
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        raise ProfileError(f"cannot read profile {path}: {err}") from err
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as err:
+        raise ProfileError(f"malformed profile YAML in {path}: {err}") from err
+    return load_profile_data(data, roles_catalog)
 
 
 def load_profile_data(data: Any, roles_catalog: RolesCatalog) -> SpecGraph:

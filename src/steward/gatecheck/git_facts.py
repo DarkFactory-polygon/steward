@@ -219,7 +219,7 @@ class InjectedGitFacts:
         """Load and validate a facts.json file."""
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as err:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
             raise FactsError(f"cannot read facts file {path}: {err}") from err
         if not isinstance(data, dict):
             raise FactsError("facts file: top level must be a mapping")
