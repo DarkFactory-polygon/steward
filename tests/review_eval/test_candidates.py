@@ -29,6 +29,7 @@ from steward.review_eval.candidates import (
     render_case,
     resolve_review_base,
     review_head,
+    select_review,
 )
 from steward.review_eval.corpus import append_registry, load_case
 from steward.review_eval.matcher import Prediction, match
@@ -856,6 +857,139 @@ def test_resolve_review_base_refuses_a_pr_meta_without_a_base() -> None:
 
     with pytest.raises(CandidatesError, match="base.sha"):
         resolve_review_base(REPO, {"head": {"sha": HEAD}}, HEAD, api)
+
+
+# ---------------------------------------------------------------------------
+# select_review: черновик из выбранного раунда (--review-id)
+# ---------------------------------------------------------------------------
+
+EARLY_HEAD = "1" * 40
+LATE_HEAD = "2" * 40
+
+
+def _two_rounds(*, early_marker: bool = True) -> list[dict[str, Any]]:
+    """Первый раунд — major-находка, второй (после починки) — чистый.
+
+    Порядок списка обратный порядку публикации: выбор обязан идти по
+    `ai_prosto_reviews`, а не по позиции в ответе API.
+    """
+    early_body = BODY.replace(HEAD, EARLY_HEAD)
+    if not early_marker:
+        early_body = early_body.split("<!-- codex-terminal-review")[0]
+    return [
+        {
+            "id": 202,
+            "user": {"login": "ai-prosto"},
+            "submitted_at": "2026-09-14T10:00:00Z",
+            "body": (
+                f"{KIT_HEADER}\n\nНаходок нет.\n\n<!-- codex-terminal-review head={LATE_HEAD} -->\n"
+            ),
+        },
+        {
+            "id": 101,
+            "user": {"login": "ai-prosto"},
+            "submitted_at": "2026-09-14T08:00:00Z",
+            "body": early_body,
+        },
+        {
+            "id": 303,
+            "user": {"login": "someone-else"},
+            "submitted_at": "2026-09-14T09:00:00Z",
+            "body": BODY,
+        },
+    ]
+
+
+def test_select_review_defaults_to_the_last_ai_prosto_review() -> None:
+    selected = select_review(REPO, 155, _two_rounds())
+    assert selected.review["id"] == 202
+    assert selected.is_last
+    assert selected.submitted_at == "2026-09-14T10:00:00Z"
+    assert [r["id"] for r in selected.ai_reviews] == [101, 202]
+
+
+def test_draft_case_from_a_chosen_earlier_round_is_defective() -> None:
+    reviews = _two_rounds()
+    selected = select_review(REPO, 155, reviews, 101)
+    assert not selected.is_last
+    assert selected.submitted_at == "2026-09-14T08:00:00Z"
+    assert selected.head_sha(REPO, 155, PR_META) == EARLY_HEAD
+
+    case = draft_case(
+        REPO,
+        155,
+        PR_META,
+        reviews,
+        base_sha=MERGE_BASE,
+        commits_after=["c" * 40],
+        selected=selected,
+    )
+
+    assert case["class"] == "defective"
+    assert case["head_sha"] == EARLY_HEAD
+    assert [d["severity"] for d in case["defects"]] == ["major", "minor"]
+    assert case["defects"][0]["file"] == "scripts/review/local.sh"
+    # `case_id` и id дефектов — по прежнему правилу, от выбора не зависят.
+    assert case["case_id"] == "andrei-shtanakov.steward-155"
+    notes = case["notes"]
+    assert "ревью ai-prosto id=101 от 2026-09-14T08:00:00Z" in notes
+    assert "--review-id 101" in notes
+    assert "НЕ последнее" in notes
+    assert "последнее — id=202" in notes
+    assert "находок в выбранном: 2" in notes
+    assert "Коммитов PR после выбранного ревью: 1" in notes
+    assert "likely_tp" in notes
+
+
+def test_draft_case_without_a_choice_is_unchanged() -> None:
+    """Без выбора черновик тот же: и без `selected`, и с выбором по умолчанию."""
+    reviews = _two_rounds()
+    implicit = draft_case(REPO, 155, PR_META, reviews, base_sha=MERGE_BASE, commits_after=[])
+    explicit = draft_case(
+        REPO,
+        155,
+        PR_META,
+        reviews,
+        base_sha=MERGE_BASE,
+        commits_after=[],
+        selected=select_review(REPO, 155, reviews),
+    )
+    assert implicit == explicit
+    assert implicit["class"] == "clean"
+    assert implicit["head_sha"] == LATE_HEAD
+    assert implicit["notes"].splitlines()[:4] == [
+        "Черновик из истории ревью (source: history-proxy): "
+        "andrei-shtanakov/steward#155, ревью ai-prosto id=202 от 2026-09-14T10:00:00Z.",
+        "Ревью ai-prosto на PR: 2; находок в последнем: 0.",
+        f"head_sha взят из маркера ревью; merge_commit_sha: {MERGE_COMMIT}.",
+        "Коммитов PR после последнего ревью: 0.",
+    ]
+    assert "НЕ последнее" not in implicit["notes"]
+
+
+def test_select_review_choosing_the_last_by_id_equals_the_default() -> None:
+    reviews = _two_rounds()
+    assert select_review(REPO, 155, reviews, 202) == select_review(REPO, 155, reviews)
+
+
+@pytest.mark.parametrize("review_id", [999, 303])
+def test_select_review_refuses_an_id_outside_ai_prosto_reviews(review_id: int) -> None:
+    """Id чужого ревью (303 — не ai-prosto) и несуществующий — один отказ."""
+    with pytest.raises(CandidatesError) as excinfo:
+        select_review(REPO, 155, _two_rounds(), review_id)
+    message = str(excinfo.value)
+    assert f"id={review_id}" in message
+    assert "101 (2026-09-14T08:00:00Z), 202 (2026-09-14T10:00:00Z)" in message
+
+
+def test_select_review_refuses_an_earlier_round_without_a_marker() -> None:
+    with pytest.raises(CandidatesError, match="нет маркера head"):
+        select_review(REPO, 155, _two_rounds(early_marker=False), 101)
+
+
+def test_select_review_refuses_a_pr_without_ai_prosto_reviews() -> None:
+    with pytest.raises(CandidatesError, match="нет ревью от ai-prosto"):
+        select_review(REPO, 155, [], 101)
 
 
 def test_resolved_base_reaches_the_draft(tmp_path: Path) -> None:

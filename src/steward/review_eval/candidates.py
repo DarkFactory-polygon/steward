@@ -10,7 +10,8 @@
 
 `candidate_status` (`likely_tp` / `likely_fp` / `unknown`) — подсказка
 разметчику (D1), и намеренно слабая: единственный доступный офлайн-сигнал —
-были ли у PR коммиты **после** последнего ревью. Он кладётся в `notes`
+были ли у PR коммиты **после** ревью, из которого собран черновик (по
+умолчанию последнего, либо выбранного `select_review`). Он кладётся в `notes`
 текстом, а не отдельным полем: схема кейса закрыта (`corpus._TOP_LEVEL_KEYS`),
 и новый ключ сломал бы её ради подсказки.
 
@@ -38,6 +39,8 @@ __all__ = [
     "CandidatesError",
     "Evidence",
     "ParsedFinding",
+    "SelectedReview",
+    "ai_prosto_reviews",
     "commits_after",
     "draft_case",
     "fetch_commits",
@@ -48,6 +51,7 @@ __all__ = [
     "render_case",
     "resolve_review_base",
     "review_head",
+    "select_review",
 ]
 
 #: Учётка, публикующая терминальные ревью (`devtools/review-pr.sh`).
@@ -158,6 +162,101 @@ class ParsedFinding:
     evidence: tuple[Evidence, ...]
     confidence: str | None
     kind: str | None
+
+
+@dataclass(frozen=True)
+class SelectedReview:
+    """Ревью ai-prosto, из которого собирается черновик, и его окружение.
+
+    Выбирается **один раз** (`select_review`) и передаётся дальше: из него
+    берутся находки (`draft_case`), голова (`head_sha`, от неё же — база в
+    `cli.py::_review_head_sha`) и точка отсчёта `commits_after`
+    (`cli.py::_last_ai_prosto_submitted_at`). Три независимых выбора могли бы
+    разойтись, и кейс получил бы находки одного раунда, а голову — другого.
+    """
+
+    review: Mapping[str, Any]
+    #: Все содержательные ревью ai-prosto PR в порядке публикации
+    #: (`ai_prosto_reviews`); `review` — один из них.
+    ai_reviews: tuple[Mapping[str, Any], ...]
+
+    @property
+    def body(self) -> str:
+        return _body(self.review)
+
+    @property
+    def is_last(self) -> bool:
+        """Выбрано последнее ревью — то же, что и без `--review-id`."""
+        return self.review is self.ai_reviews[-1]
+
+    @property
+    def submitted_at(self) -> str | None:
+        stamp = self.review.get("submitted_at")
+        return stamp if isinstance(stamp, str) else None
+
+    def head_sha(self, repo: str, pr: int, pr_meta: Mapping[str, Any]) -> str:
+        """Голова ревью: маркер тела, иначе `head.sha` PR.
+
+        Маркер спрашивается раньше фолбэка: он называет ровно то дерево,
+        которое видел ревьюер, и `head.sha` PR нужен только там, где маркера
+        нет. Иначе PR без `head.sha` в ответе API отказывал бы даже при готовом
+        ответе в теле. Фолбэк допустим **только для последнего** ревью:
+        `head.sha` PR — дерево после всех раундов, а не то, что видело более
+        раннее ревью (`select_review` такой выбор и не пропускает).
+        """
+        marker = review_head(self.body)
+        if marker is not None:
+            return marker
+        if not self.is_last:
+            raise CandidatesError(_no_marker_message(repo, pr, self.review))
+        return _require_sha(_dig(pr_meta, "head", "sha"), f"{repo}#{pr}: head.sha")
+
+
+def select_review(
+    repo: str,
+    pr: int,
+    reviews: Sequence[Mapping[str, Any]],
+    review_id: int | None = None,
+) -> SelectedReview:
+    """Выбрать ревью ai-prosto, из которого собирается черновик.
+
+    Без `review_id` — последнее по публикации (`ai_prosto_reviews`), как было
+    всегда. С `review_id` — ревью с этим `id`, причём **только** среди
+    `ai_prosto_reviews`: ревью другого автора или с пустым телом не годится,
+    и id вне этого набора — `CandidatesError` со списком доступных id и их
+    дат.
+
+    Зачем выбирать не последнее: PR, где ревьюер нашёл настоящий major, почти
+    всегда чинили до мержа, и последний раунд там чистый — из него
+    блокирующий gold не собрать.
+
+    Выбранное ревью без маркера головы, если оно не последнее, —
+    `CandidatesError`: фолбэк на `head.sha` PR дал бы дерево после всех
+    раундов, а не то, которое это ревью видело, и номера строк находок
+    указывали бы мимо.
+    """
+    ai_reviews = tuple(ai_prosto_reviews(reviews))
+    if not ai_reviews:
+        raise CandidatesError(f"{repo}#{pr}: нет ревью от {AI_PROSTO} — черновик не из чего делать")
+    if review_id is None:
+        return SelectedReview(review=ai_reviews[-1], ai_reviews=ai_reviews)
+    chosen = next((r for r in ai_reviews if r.get("id") == review_id), None)
+    if chosen is None:
+        available = ", ".join(f"{r.get('id')} ({r.get('submitted_at')})" for r in ai_reviews)
+        raise CandidatesError(
+            f"{repo}#{pr}: ревью {AI_PROSTO} с id={review_id} нет; доступные: {available}"
+        )
+    selected = SelectedReview(review=chosen, ai_reviews=ai_reviews)
+    if not selected.is_last and review_head(selected.body) is None:
+        raise CandidatesError(_no_marker_message(repo, pr, chosen))
+    return selected
+
+
+def _no_marker_message(repo: str, pr: int, review: Mapping[str, Any]) -> str:
+    return (
+        f"{repo}#{pr}: у ревью id={review.get('id')} нет маркера head, и оно не "
+        f"последнее — head.sha PR не то дерево, которое оно видело; черновик не создаётся"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -403,17 +502,23 @@ def draft_case(
     *,
     base_sha: str,
     commits_after: Sequence[str],
+    selected: SelectedReview | None = None,
 ) -> dict[str, Any]:
     """Черновик кейса `review-eval-case/v1` из PR и его ревью (§5).
 
-    Находки берутся из **последнего** ревью ai-prosto: у более раннего ревью
-    другой `head`, и его номера строк указывали бы не в то дерево, которое
-    кейс пинует (`head_sha`). Число находок прежних заходов уходит в `notes`
-    как след для разметчика.
+    Находки берутся из **одного** ревью ai-prosto — `selected`
+    (`select_review`); без него это последнее ревью, как и было. Вызывающий,
+    выбравший другое (`--review-id`), передаёт сюда тот же `SelectedReview`,
+    от которого он резолвил базу и считал `commits_after`: выбор делается
+    один раз, иначе три места разошлись бы. При переданном `selected`
+    `reviews` не перечитываются. Находки и голова — из **одного** ревью: у
+    другого раунда другой `head`, и номера строк указывали бы не в то дерево,
+    которое кейс пинует. Если ревью не последнее, `notes` говорят это явно.
 
-    `head_sha` — из маркера последнего ревью (он называет ровно то дерево,
+    `head_sha` — из маркера выбранного ревью (он называет ровно то дерево,
     которое ревьюер видел), с фолбэком на `head.sha` PR; `head.sha` требуется
-    только при отсутствии маркера.
+    только при отсутствии маркера и допустим только для последнего ревью
+    (`SelectedReview.head_sha`).
 
     `base_sha` **передаёт вызывающий** уже разрешённым — это merge-base
     диапазона ревью (`resolve_review_base`), и считать его здесь нельзя:
@@ -440,26 +545,17 @@ def draft_case(
     `CandidatesError`: это не пропуск, это решение разметчика.
     """
     slug = _repo_slug(repo)
-    ai_reviews = ai_prosto_reviews(reviews)
-    if not ai_reviews:
-        raise CandidatesError(f"{repo}#{pr}: нет ревью от {AI_PROSTO} — черновик не из чего делать")
-    last = ai_reviews[-1]
-    body = _body(last)
+    if selected is None:
+        selected = select_review(repo, pr, reviews)
+    body = selected.body
 
     parsed = parse_findings(body)
     _require_kit_format(body, parsed)
     skipped = [f for f in parsed if f.severity == SKIPPED_SEVERITY]
     findings = [f for f in parsed if f.severity != SKIPPED_SEVERITY]
     base_sha = _require_sha(base_sha, f"{repo}#{pr}: base_sha")
-    # Маркер спрашивается раньше fallback: он называет ровно то дерево, которое
-    # видел ревьюер, и `head.sha` PR нужен только там, где маркера нет. Иначе
-    # PR без `head.sha` в ответе API отказывал бы даже при готовом ответе в теле.
+    head_sha = selected.head_sha(repo, pr, pr_meta)
     marker_head = review_head(body)
-    head_sha = (
-        marker_head
-        if marker_head is not None
-        else _require_sha(_dig(pr_meta, "head", "sha"), f"{repo}#{pr}: head.sha")
-    )
 
     defects = [
         _draft_defect(slug, pr, index, finding) for index, finding in enumerate(findings, start=1)
@@ -488,7 +584,7 @@ def draft_case(
             repo,
             pr,
             pr_meta,
-            ai_reviews,
+            selected,
             findings,
             skipped=skipped,
             commits_after=commits_after,
@@ -647,23 +743,41 @@ def _draft_notes(
     repo: str,
     pr: int,
     pr_meta: Mapping[str, Any],
-    ai_reviews: Sequence[Mapping[str, Any]],
+    selected: SelectedReview,
     findings: Sequence[ParsedFinding],
     *,
     skipped: Sequence[ParsedFinding] = (),
     commits_after: Sequence[str],
     head_from_marker: bool,
 ) -> str:
-    """Свободный текст для разметчика: провенанс, подсказки, чего не хватает."""
-    last = ai_reviews[-1]
+    """Свободный текст для разметчика: провенанс, подсказки, чего не хватает.
+
+    Для последнего ревью текст прежний. Для выбранного раннего (`--review-id`)
+    notes называют его и говорят, что оно **не последнее**: разметчик должен
+    знать, что после него были ещё раунды.
+    """
+    review = selected.review
+    ai_reviews = selected.ai_reviews
     status = _candidate_status(commits_after)
     lines = [
         f"Черновик из истории ревью (source: history-proxy): {repo}#{pr}, "
-        f"ревью {AI_PROSTO} id={last.get('id')} от {last.get('submitted_at')}.",
-        f"Ревью {AI_PROSTO} на PR: {len(ai_reviews)}; находок в последнем: {len(findings)}.",
+        f"ревью {AI_PROSTO} id={review.get('id')} от {review.get('submitted_at')}.",
+    ]
+    if not selected.is_last:
+        last = ai_reviews[-1]
+        position = next(i for i, r in enumerate(ai_reviews, start=1) if r is review)
+        lines.append(
+            f"Ревью выбрано явно (--review-id {review.get('id')}): раунд {position} "
+            f"из {len(ai_reviews)}, НЕ последнее; последнее — id={last.get('id')} "
+            f"от {last.get('submitted_at')}."
+        )
+    which = "последнем" if selected.is_last else "выбранном"
+    lines += [
+        f"Ревью {AI_PROSTO} на PR: {len(ai_reviews)}; находок в {which}: {len(findings)}.",
         f"head_sha взят {'из маркера ревью' if head_from_marker else 'из head.sha PR (маркера нет)'}"
         f"; merge_commit_sha: {pr_meta.get('merge_commit_sha')}.",
-        f"Коммитов PR после последнего ревью: {len(commits_after)}"
+        f"Коммитов PR после {'последнего' if selected.is_last else 'выбранного'} ревью: "
+        f"{len(commits_after)}"
         + (f" ({', '.join(sha[:12] for sha in commits_after)})" if commits_after else "")
         + ".",
     ]
@@ -802,11 +916,11 @@ def _covers_everything(matches: Sequence[re.Match[str]], text: str) -> bool:
 def ai_prosto_reviews(reviews: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Ревью ai-prosto в порядке публикации (по `submitted_at`, затем `id`).
 
-    Публичная (не только для `draft_case`): `cli.py::_review_head_sha`
-    резолвит голову ревью от того же **последнего** элемента этой сортировки
-    — раздельные фильтр-и-сортировка в двух местах разошлись бы молча, если
-    порядок `reviews` от API не совпал с порядком публикации (находка
-    ревью-гейта на этой ветке).
+    Выбор из этого списка делает один `select_review` (последнее либо по
+    `--review-id`), и его результат передаётся и в `draft_case`, и в
+    `cli.py`: раздельные фильтр-и-сортировка в нескольких местах разошлись
+    бы молча, если порядок `reviews` от API не совпал с порядком публикации
+    (находка ревью-гейта на этой ветке).
     """
     selected = [
         review

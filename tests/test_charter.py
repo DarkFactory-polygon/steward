@@ -14,7 +14,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from steward.charter import check_repo, read_charter
+from steward.charter import _charters_at, check_repo, read_charter
 from steward.riskclassify.cli import app
 
 runner = CliRunner()
@@ -220,3 +220,89 @@ def test_collision_between_two_unmerged_charters_does_not_claim_a_merge(tmp_path
     findings = check_repo(repo, None)
     assert _codes(findings) == ["CHARTER-COLLISION"]
     assert "merged earlier" not in findings[0].message and "neither" in findings[0].message
+
+
+# --- files that are not valid UTF-8 (DFY-58) ------------------------------------
+
+_NOT_UTF8 = b"\xff\xfe" + "---\nschema: 2\n---\n".encode("utf-16-le")
+
+
+def test_charter_that_is_not_utf8_is_malformed(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(repo, "ws-a", _charter())
+    _write(repo, "ws-bad", "").write_bytes(_NOT_UTF8)
+    findings = check_repo(repo, None)
+    assert [(f.rule_id, f.path) for f in findings] == [
+        ("CHARTER-MALFORMED", "workstreams/ws-bad/spec/00-charter.md")
+    ]
+
+
+def test_todo_that_is_not_utf8_is_one_finding(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "TODO.md").write_bytes(b"\xff\xfe" + _TODO.encode("utf-16-le"))
+    _write(repo, "ws-a", _charter())
+    _write(repo, "ws-b", _charter(code="OTH", plan_item="todo://repo/other-work"))
+    findings = check_repo(repo, None)
+    assert [(f.rule_id, f.path) for f in findings] == [("CHARTER-TODO", "TODO.md")]
+
+
+def test_todo_that_is_not_utf8_keeps_other_plan_item_findings(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "TODO.md").write_bytes(b"\xff\xfe")
+    _write(repo, "ws-a", _charter(plan_item="todo://other-repo/enc-work"))
+    assert _codes(check_repo(repo, None)) == ["CHARTER-TODO", "CHARTER-PLAN-ITEM"]
+
+
+def test_base_charter_that_is_not_utf8_is_malformed_and_stays_in_the_base(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    path = _write(repo, "ws-a", "")
+    path.write_bytes(_NOT_UTF8)
+    base = _commit(repo, "base")
+    path.write_text(_charter())
+    charters = _charters_at(repo, base)
+    assert list(charters) == ["workstreams/ws-a/spec/00-charter.md"]
+    assert charters["workstreams/ws-a/spec/00-charter.md"].malformed
+    assert check_repo(repo, base) == []
+
+
+def test_cli_exits_1_for_files_that_are_not_utf8(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(repo, "ws-a", _charter())
+    bad = _write(repo, "ws-bad", "")
+    bad.write_bytes(_NOT_UTF8)
+    bad_charter = runner.invoke(app, ["charter-check", "--repo", str(repo)])
+    assert bad_charter.exit_code == 1 and "CHARTER-MALFORMED" in bad_charter.output
+    bad.unlink()
+    (repo / "TODO.md").write_bytes(b"\xff\xfe")
+    bad_todo = runner.invoke(app, ["charter-check", "--repo", str(repo)])
+    assert bad_todo.exit_code == 1 and "CHARTER-TODO" in bad_todo.output
+
+
+# --- CRLF line endings: read as UTF-8, still universal newlines ----------------
+
+
+def _crlf(text: str) -> bytes:
+    return text.replace("\n", "\r\n").encode("utf-8")
+
+
+def test_crlf_charter_and_todo_are_valid(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "TODO.md").write_bytes(_crlf(_TODO))
+    _write(repo, "ws-a", "").write_bytes(_crlf(_charter()))
+    assert check_repo(repo, None) == []
+    result = runner.invoke(app, ["charter-check", "--repo", str(repo)])
+    assert result.exit_code == 0, result.output
+
+
+def test_deleting_a_crlf_schema_2_charter_at_the_base_is_a_tombstone_finding(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    path = _write(repo, "ws-a", "")
+    path.write_bytes(_crlf(_charter()))
+    base = _commit(repo, "base")
+    assert _charters_at(repo, base)["workstreams/ws-a/spec/00-charter.md"].schema == 2
+    path.unlink()
+    assert _codes(check_repo(repo, base)) == ["CHARTER-TOMBSTONE"]

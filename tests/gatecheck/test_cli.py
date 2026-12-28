@@ -153,6 +153,39 @@ def test_config_errors_exit_two(
     assert missing_dir.exit_code == 2
 
 
+@pytest.mark.parametrize("content", [b"\xff\xfep\x00r\x00", b"a: ["])
+def test_unreadable_profile_is_config_error(
+    tmp_path: Path, write_roles: Path, write_role_assignments: Path, content: bytes
+) -> None:
+    profile, spec = _bundle(tmp_path)
+    profile.write_bytes(content)
+    facts = _facts(tmp_path, {})
+    result = runner.invoke(
+        app, ["--act-mode", "legacy", str(spec), "--profile", str(profile), "--no-fs", str(facts)]
+    )
+    assert result.exit_code == 2, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "config error:" in result.output
+    assert str(profile) in result.output
+    assert "Traceback" not in result.output
+
+
+def test_non_utf8_facts_file_is_config_error(
+    tmp_path: Path, write_roles: Path, write_role_assignments: Path
+) -> None:
+    profile, spec = _bundle(tmp_path)
+    facts = tmp_path / "facts.json"
+    facts.write_bytes(b"\xff\xfe{\x00}\x00")
+    result = runner.invoke(
+        app, ["--act-mode", "legacy", str(spec), "--profile", str(profile), "--no-fs", str(facts)]
+    )
+    assert result.exit_code == 2, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "config error:" in result.output
+    assert str(facts) in result.output
+    assert "Traceback" not in result.output
+
+
 def test_no_fs_is_deterministic(
     tmp_path: Path, write_roles: Path, write_role_assignments: Path
 ) -> None:
@@ -255,6 +288,40 @@ def test_json_format_shape(tmp_path: Path, write_roles: Path, write_role_assignm
     assert payload["mode"] == "injected"
     assert payload["act_mode"] == "legacy"
     assert payload["delegated"] == []
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_non_utf8_bundle_file_is_a_finding_not_a_crash(
+    tmp_path: Path, write_roles: Path, write_role_assignments: Path, fmt: str
+) -> None:
+    profile, spec = _bundle(tmp_path)
+    (spec / "bad.md").write_bytes(b"\xff\xfe-\x00-\x00-\x00\n\x00")
+    facts = _facts(tmp_path, {})
+    result = runner.invoke(
+        app,
+        [
+            "--act-mode",
+            "legacy",
+            str(spec),
+            "--profile",
+            str(profile),
+            "--no-fs",
+            str(facts),
+            "--format",
+            fmt,
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Traceback" not in result.output
+    if fmt == "json":
+        payload = json.loads(result.output)
+        assert [(f["rule_id"], f["artifact"]) for f in payload["findings"]] == [
+            ("GC-META", "bad.md")
+        ]
+    else:
+        assert "GC-META" in result.output
+        assert "bad.md" in result.output
 
 
 # --- GC-ARCH-* wiring (Task 4) -----------------------------------------------

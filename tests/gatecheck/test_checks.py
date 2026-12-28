@@ -139,6 +139,37 @@ def test_duplicate_node_claim_is_error(tmp_path: Path) -> None:
     assert any(f.rule_id == "GC-DUP" and f.severity == "error" for f in findings)
 
 
+def test_non_utf8_file_is_meta_error_and_scan_goes_on(tmp_path: Path) -> None:
+    # A UTF-16 BOM: `ff fe` is not valid UTF-8. Sorted before the valid one.
+    (tmp_path / "a-bad.md").write_bytes(b"\xff\xfe-\x00-\x00-\x00\n\x00")
+    _write(tmp_path, "req.md", "requirements", "draft")
+    artifacts, findings = collect_bundle(_graph(), tmp_path, act_mode="legacy")
+    assert [a.path for a in artifacts] == ["req.md"]
+    assert [(f.severity, f.rule_id, f.artifact) for f in findings] == [
+        ("error", "GC-META", "a-bad.md")
+    ]
+    assert "UTF-8" in findings[0].message
+
+
+def test_non_utf8_file_is_not_unmanaged_passthrough(tmp_path: Path) -> None:
+    # No frontmatter can be seen, yet it must not pass silently as unmanaged.
+    (tmp_path / "notes.md").write_bytes(b"plain notes \xe9\n")
+    artifacts, findings = collect_bundle(_graph(), tmp_path, act_mode="legacy")
+    assert artifacts == []
+    assert [(f.rule_id, f.artifact) for f in findings] == [("GC-META", "notes.md")]
+
+
+def test_unreadable_file_is_meta_error_and_scan_goes_on(tmp_path: Path) -> None:
+    (tmp_path / "a-dir.md").mkdir()  # matches *.md, reading it raises OSError
+    _write(tmp_path, "req.md", "requirements", "draft")
+    artifacts, findings = collect_bundle(_graph(), tmp_path, act_mode="legacy")
+    assert [a.path for a in artifacts] == ["req.md"]
+    assert [(f.severity, f.rule_id, f.artifact) for f in findings] == [
+        ("error", "GC-META", "a-dir.md")
+    ]
+    assert "cannot read" in findings[0].message
+
+
 def test_completeness_missing_required_skips_delegated(tmp_path: Path) -> None:
     _write(tmp_path, "req.md", "requirements", "draft")
     artifacts, _ = collect_bundle(_graph(), tmp_path, act_mode="legacy")

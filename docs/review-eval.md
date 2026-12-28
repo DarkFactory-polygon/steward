@@ -12,7 +12,7 @@
 
 ```
 review-eval corpus validate [--corpus DIR] [--git PATH] [--register [--retire-deleted] [--reidentify ID,…]]
-review-eval corpus candidates --repo R --pr N [--corpus DIR] [--out PATH] [--force]   # сеть
+review-eval corpus candidates --repo R --pr N [--review-id ID] [--corpus DIR] [--out PATH] [--force]   # сеть
 review-eval corpus materialize [--corpus DIR] [--cache DIR] [--workspace-root DIR]  # сеть
 review-eval run --corpus DIR --variant H:M[:E] --out DIR [...]              # всегда офлайн
 review-eval metrics <run_dir> [--corpus DIR] [--cache DIR] [--allow-matcher-drift]
@@ -199,6 +199,16 @@ uv run review-eval corpus candidates --repo andrei-shtanakov/steward --pr 155
 раннего другой `head` — его номера строк указывали бы не в то дерево),
 достаёт `head_sha` из маркера `codex-terminal-review head=…` и пишет кейс со
 `annotation.status: draft`, `source: history-proxy`.
+
+`--review-id ID` выбирает другое ревью ai-prosto того же PR. Нужно это там, где
+настоящий major нашёлся на раннем раунде и был починен до мержа: последний
+раунд такого PR чистый, и черновик из него блокирующего дефекта не содержит.
+С опцией находки, `head_sha` из маркера, база от этой головы и точка отсчёта
+`commits_after` берутся из выбранного ревью, а `notes` говорят, что оно не
+последнее. Id не из ревью ai-prosto — отказ кодом 2 со списком доступных id и
+дат; раннее ревью без маркера головы — тоже код 2 (`head.sha` PR — не то
+дерево, которое оно видело). `case_id` и путь по умолчанию от выбора не
+зависят.
 
 Путь назначения по умолчанию — `eval/corpus/<case_id>.yaml`, детерминирован
 `--repo`+`--pr`. Повторный запуск для того же PR **без `--force` отказывается

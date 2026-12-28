@@ -92,13 +92,20 @@ def check_repo(
             CharterFinding("CHARTER-BASE", "", f"base {base_ref!r} does not resolve to a commit")
         ]
     name = repo_name or repo.name
+    findings: list[CharterFinding] = []
     todo = repo / "TODO.md"
-    todo_ids = set(_TODO_ID_RE.findall(todo.read_text())) if todo.exists() else set()
+    todo_ids: set[str] | None = set()
+    if todo.exists():
+        todo_text = _decode(todo.read_bytes())
+        if todo_text is None:
+            findings.append(CharterFinding("CHARTER-TODO", "TODO.md", "TODO.md is not valid UTF-8"))
+            todo_ids = None
+        else:
+            todo_ids = set(_TODO_ID_RE.findall(todo_text))
     head = {
-        path.relative_to(repo).as_posix(): read_charter(path.read_text())
+        path.relative_to(repo).as_posix(): _read_charter_bytes(path.read_bytes())
         for path in sorted(repo.glob(CHARTER_GLOB))
     }
-    findings: list[CharterFinding] = []
     for path, charter in head.items():
         findings.extend(_grammar_findings(path, charter, todo_ids, name))
     if base_ref is not None:
@@ -116,8 +123,30 @@ def check_repo(
     return findings
 
 
+def _decode(data: bytes) -> str | None:
+    """``data`` as UTF-8, or None when it is not valid UTF-8.
+
+    Line endings are translated to ``\\n`` like ``read_text()`` and
+    ``subprocess.run(text=True)`` do (universal newlines): the frontmatter
+    parser expects ``---\\n``, so a CRLF charter must not become malformed.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_charter_bytes(data: bytes) -> Charter:
+    """A charter that is not valid UTF-8 is malformed, like broken frontmatter."""
+    text = _decode(data)
+    if text is None:
+        return Charter(schema=0, code=None, plan_item=None, malformed=True)
+    return read_charter(text)
+
+
 def _grammar_findings(
-    path: str, charter: Charter, todo_ids: set[str], repo_name: str
+    path: str, charter: Charter, todo_ids: set[str] | None, repo_name: str
 ) -> list[CharterFinding]:
     if charter.malformed:
         return [CharterFinding("CHARTER-MALFORMED", path, "charter frontmatter does not parse")]
@@ -144,7 +173,10 @@ def _grammar_findings(
     return findings
 
 
-def _plan_item_problem(plan_item: str | None, todo_ids: set[str], repo_name: str) -> str | None:
+def _plan_item_problem(
+    plan_item: str | None, todo_ids: set[str] | None, repo_name: str
+) -> str | None:
+    """``todo_ids`` is None when TODO.md is unreadable (already its own finding)."""
     if not plan_item:
         return "schema 2 requires a plan_item"
     match = PLAN_ITEM_RE.match(plan_item)
@@ -152,7 +184,7 @@ def _plan_item_problem(plan_item: str | None, todo_ids: set[str], repo_name: str
         return f"plan_item {plan_item!r} is not todo://<repo>/<id>"
     if match.group(1) != repo_name:
         return f"plan_item points at another repo ({match.group(1)!r}, this is {repo_name!r})"
-    if match.group(2) not in todo_ids:
+    if todo_ids is not None and match.group(2) not in todo_ids:
         return f"plan_item @id:{match.group(2)} is not in TODO.md"
     return None
 
@@ -229,9 +261,15 @@ def _charters_at(repo: Path, ref: str) -> dict[str, Charter]:
     charters = {}
     for path in listed.stdout.splitlines():
         if Path(path).match(CHARTER_GLOB):
-            shown = _git(repo, "show", f"{ref}:{path}")
+            # Bytes, not text: a charter that is not valid UTF-8 is malformed, and it
+            # stays in the base — "cannot read it" is not "it is not there".
+            shown = subprocess.run(
+                ["git", "-C", str(repo), "show", f"{ref}:{path}"],
+                capture_output=True,
+                check=False,
+            )
             if shown.returncode == 0:
-                charters[path] = read_charter(shown.stdout)
+                charters[path] = _read_charter_bytes(shown.stdout)
     return charters
 
 

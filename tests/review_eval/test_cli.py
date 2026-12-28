@@ -27,6 +27,7 @@ import yaml
 from typer.testing import CliRunner
 
 from steward.review_eval import cli
+from steward.review_eval.candidates import select_review
 from steward.review_eval.corpus import (
     append_registry,
     case_material_digest,
@@ -1140,7 +1141,157 @@ def test_last_ai_prosto_submitted_at_ignores_a_later_empty_review() -> None:
         },
     ]
 
-    assert cli._last_ai_prosto_submitted_at(reviews) == "2026-09-14T08:00:00Z"
+    selected = select_review("org/repo", 7, reviews)
+    assert cli._last_ai_prosto_submitted_at(selected) == "2026-09-14T08:00:00Z"
+
+
+# --review-id: черновик из выбранного, а не последнего ревью
+
+_EARLY_HEAD = "a" * 40
+_LATE_HEAD = "b" * 40
+
+
+def _review_rounds(*, early_marker: bool = True) -> list[dict[str, Any]]:
+    """Два раунда: первый с major-находкой, второй (после починки) чистый."""
+    early_tail = f"\n<!-- codex-terminal-review head={_EARLY_HEAD} -->\n" if early_marker else ""
+    return [
+        {
+            "id": 101,
+            "user": {"login": "ai-prosto"},
+            "submitted_at": "2026-09-14T08:00:00Z",
+            "body": (
+                f"{KIT_HEADER}\n\n"
+                "### [major] PATH расширяется — `scripts/review/local.sh:644`\n"
+                "- Сценарий: s\n- Наблюдаемое: o\n- Ожидаемое: e\n"
+                "- Evidence: `scripts/review/local.sh:644` — r\n"
+                "- confidence: high → БЛОКИРУЕТ\n" + early_tail
+            ),
+        },
+        {
+            "id": 202,
+            "user": {"login": "ai-prosto"},
+            "submitted_at": "2026-09-14T10:00:00Z",
+            "body": (
+                f"{KIT_HEADER}\n\nНаходок нет.\n\n"
+                f"<!-- codex-terminal-review head={_LATE_HEAD} -->\n"
+            ),
+        },
+    ]
+
+
+#: Коммит-починка между раундами и коммит после последнего.
+_FIX_COMMIT = "c" * 40
+_LATE_COMMIT = "d" * 40
+_COMMITS = [
+    {"sha": _FIX_COMMIT, "commit": {"committer": {"date": "2026-09-14T09:00:00Z"}}},
+    {"sha": _LATE_COMMIT, "commit": {"committer": {"date": "2026-09-14T11:00:00Z"}}},
+]
+
+
+def _patch_rounds(
+    monkeypatch: pytest.MonkeyPatch, resolved: dict[str, Any], *, early_marker: bool = True
+) -> None:
+    def fake_resolve(repo: str, pr_meta: Any, head_sha: str, *_a: Any, **_k: Any) -> str:
+        resolved["head_sha"] = head_sha
+        return MERGE_BASE
+
+    monkeypatch.setattr(cli, "resolve_review_base", fake_resolve)
+    monkeypatch.setattr(
+        cli, "fetch_pr", lambda *_a, **_k: {"base": {"sha": BASE}, "head": {"sha": HEAD}}
+    )
+    rounds = _review_rounds(early_marker=early_marker)
+    monkeypatch.setattr(cli, "fetch_reviews", lambda *_a, **_k: rounds)
+    monkeypatch.setattr(cli, "fetch_commits", lambda *_a, **_k: _COMMITS)
+
+
+def _candidates_args(corpus: Path, *extra: str) -> list[str]:
+    return [
+        "corpus",
+        "candidates",
+        "--repo",
+        "andrei-shtanakov/steward",
+        "--pr",
+        "155",
+        "--corpus",
+        str(corpus),
+        *extra,
+    ]
+
+
+def test_corpus_candidates_review_id_drafts_from_the_chosen_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--review-id` раннего раунда: находка, голова, база и `commits_after` —
+    все от него, а `case_id`/имя файла — по прежнему правилу.
+    """
+    corpus = tmp_path / "corpus"
+    resolved: dict[str, Any] = {}
+    _patch_rounds(monkeypatch, resolved)
+
+    result = runner.invoke(cli.app, _candidates_args(corpus, "--review-id", "101"))
+
+    assert result.exit_code == 0, result.output
+    path = corpus / "andrei-shtanakov.steward-155.yaml"
+    draft = load_case(path)
+    assert draft.cls == "defective"
+    assert [d.severity for d in draft.defects] == ["major"]
+    assert draft.defects[0].file == "scripts/review/local.sh"
+    assert draft.head_sha == _EARLY_HEAD
+    # База резолвится от головы ВЫБРАННОГО ревью, а не последнего.
+    assert resolved["head_sha"] == _EARLY_HEAD
+    assert draft.base_sha == MERGE_BASE
+    notes = yaml.safe_load(path.read_text(encoding="utf-8"))["notes"]
+    # `commits_after` считается от выбранного ревью: починка между раундами
+    # тоже в счёт.
+    assert "Коммитов PR после выбранного ревью: 2" in notes
+    assert _FIX_COMMIT[:12] in notes
+    assert "id=101" in notes
+    assert "НЕ последнее" in notes
+
+
+def test_corpus_candidates_without_review_id_keeps_the_last_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corpus = tmp_path / "corpus"
+    resolved: dict[str, Any] = {}
+    _patch_rounds(monkeypatch, resolved)
+
+    result = runner.invoke(cli.app, _candidates_args(corpus))
+
+    assert result.exit_code == 0, result.output
+    path = corpus / "andrei-shtanakov.steward-155.yaml"
+    draft = load_case(path)
+    assert draft.cls == "clean"
+    assert draft.head_sha == _LATE_HEAD
+    assert resolved["head_sha"] == _LATE_HEAD
+    notes = yaml.safe_load(path.read_text(encoding="utf-8"))["notes"]
+    assert "Коммитов PR после последнего ревью: 1" in notes
+    assert "НЕ последнее" not in notes
+
+
+@pytest.mark.parametrize(
+    ("review_id", "early_marker", "expected"),
+    [
+        ("999", True, "доступные: 101 (2026-09-14T08:00:00Z), 202 (2026-09-14T10:00:00Z)"),
+        ("101", False, "нет маркера head"),
+    ],
+)
+def test_corpus_candidates_review_id_refusals_exit_2_without_writing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    review_id: str,
+    early_marker: bool,
+    expected: str,
+) -> None:
+    """Неизвестный id и раннее ревью без маркера — код 2, файл не пишется."""
+    corpus = tmp_path / "corpus"
+    _patch_rounds(monkeypatch, {}, early_marker=early_marker)
+
+    result = runner.invoke(cli.app, _candidates_args(corpus, "--review-id", review_id))
+
+    assert result.exit_code == 2, result.output
+    assert expected in result.output
+    assert not corpus.exists() or not any(corpus.iterdir())
 
 
 # ---------------------------------------------------------------------------
@@ -2470,6 +2621,58 @@ def test_metrics_exits_2_without_a_manifest(tmp_path: Path) -> None:
     result = runner.invoke(cli.app, ["metrics", str(out), "--corpus", str(corpus)])
 
     assert result.exit_code == 2, result.output
+
+
+# `ff fe` — BOM UTF-16 LE: не UTF-8, `read_text` падает `UnicodeDecodeError`.
+_NOT_UTF8 = b"\xff\xfe{\x00}\x00"
+
+
+def test_metrics_exits_2_on_a_run_manifest_that_is_not_utf8(tmp_path: Path) -> None:
+    """`run.json` не в UTF-8 — ошибка конфигурации (код 2) с путём, а не
+    `internal error: UnicodeDecodeError` кодом 3.
+    """
+    corpus = _corpus(tmp_path, 155)
+    out = tmp_path / "run"
+    _write_run(out, ["andrei-shtanakov.steward-155"], findings=[_finding()])
+    (out / "run.json").write_bytes(_NOT_UTF8)
+
+    result = runner.invoke(cli.app, ["metrics", str(out), "--corpus", str(corpus)])
+
+    assert result.exit_code == 2, result.output
+    assert "config error" in result.output
+    assert str(out / "run.json") in result.output
+    assert "internal error" not in result.output
+
+
+def test_metrics_exits_2_on_a_run_manifest_that_is_not_json(tmp_path: Path) -> None:
+    corpus = _corpus(tmp_path, 155)
+    out = tmp_path / "run"
+    _write_run(out, ["andrei-shtanakov.steward-155"], findings=[_finding()])
+    (out / "run.json").write_text("{not json", "utf-8")
+
+    result = runner.invoke(cli.app, ["metrics", str(out), "--corpus", str(corpus)])
+
+    assert result.exit_code == 2, result.output
+    assert "не JSON" in result.output
+    assert str(out / "run.json") in result.output
+
+
+@pytest.mark.parametrize("side", ["a", "b"])
+def test_compare_exits_2_on_a_run_manifest_that_is_not_utf8(tmp_path: Path, side: str) -> None:
+    corpus = _corpus(tmp_path, 155)
+    run_a = tmp_path / "a"
+    run_b = tmp_path / "b"
+    _write_run(run_a, ["andrei-shtanakov.steward-155"], findings=[_finding()])
+    _write_run(run_b, ["andrei-shtanakov.steward-155"], findings=[])
+    broken = tmp_path / side / "run.json"
+    broken.write_bytes(_NOT_UTF8)
+
+    result = runner.invoke(cli.app, ["compare", str(run_a), str(run_b), "--corpus", str(corpus)])
+
+    assert result.exit_code == 2, result.output
+    assert "config error" in result.output
+    assert str(broken) in result.output
+    assert "internal error" not in result.output
 
 
 def test_metrics_exits_2_on_a_symlinked_report_artifact(tmp_path: Path) -> None:

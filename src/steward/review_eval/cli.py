@@ -30,9 +30,8 @@ import typer
 
 from steward.review_eval.cache import CacheError, CacheUnavailable, materialize, repo_cache_dir
 from steward.review_eval.candidates import (
-    AI_PROSTO,
     CandidatesError,
-    ai_prosto_reviews,
+    SelectedReview,
     commits_after,
     draft_case,
     fetch_commits,
@@ -40,7 +39,7 @@ from steward.review_eval.candidates import (
     fetch_reviews,
     render_case,
     resolve_review_base,
-    review_head,
+    select_review,
 )
 from steward.review_eval.corpus import (
     Case,
@@ -390,11 +389,24 @@ def corpus_candidates(
     force: bool = typer.Option(
         False, "--force", help="перезаписать существующий файл по пути назначения"
     ),
+    review_id: int | None = typer.Option(
+        None,
+        "--review-id",
+        help="id ревью ai-prosto, из которого собрать черновик (по умолчанию последнее)",
+    ),
 ) -> None:
     """Черновик кейса из истории ревью ai-prosto на PR (**сеть**: чтение `gh api`).
 
     Пишет кейс с `annotation.status: draft` — прокси, а не ground truth: в
     метрики он не входит, пока разметчик не переведёт его в `adjudicated`.
+
+    По умолчанию черновик собирается из последнего ревью ai-prosto.
+    `--review-id` выбирает другое (только среди ревью ai-prosto с непустым
+    телом): находки, голова из маркера, база от этой головы и точка отсчёта
+    `commits_after` берутся тогда из него. Нужно это для PR, где настоящий
+    major нашёлся на раннем раунде и был починен до мержа — последний раунд
+    там чистый. Неизвестный id и раннее ревью без маркера головы — код 2 до
+    записи файла. `case_id` и имя файла по умолчанию от выбора не зависят.
 
     Путь назначения по умолчанию детерминирован (`repo` + `pr`): повторный
     запуск для того же PR без `--force` отказывается, если файл там уже есть
@@ -405,12 +417,15 @@ def corpus_candidates(
         pr_meta = fetch_pr(repo, pr, gh=gh)
         reviews = fetch_reviews(repo, pr, gh=gh)
         commits = fetch_commits(repo, pr, gh=gh)
-        last_review_at = _last_ai_prosto_submitted_at(reviews)
+        # Ревью выбирается ОДИН раз, и всё дальше берётся из него: голова,
+        # база, точка отсчёта `commits_after` и находки черновика.
+        selected = select_review(repo, pr, reviews, review_id)
+        review_at = _last_ai_prosto_submitted_at(selected)
         # База кейса — merge-base **диапазона ревью**, и считает её API, а не
         # `draft_case` (он чистая функция). Копировать `base.sha` PR нельзя:
         # после мержа голова базы содержит сам PR и может быть потомком
         # `head_sha` из маркера — диапазон кейса вышел бы пустым (раунд 21).
-        head_sha = _review_head_sha(repo, pr, pr_meta, reviews)
+        head_sha = _review_head_sha(repo, pr, pr_meta, selected)
         base_sha = resolve_review_base(repo, pr_meta, head_sha, gh=gh)
         case = draft_case(
             repo,
@@ -418,7 +433,8 @@ def corpus_candidates(
             pr_meta,
             reviews,
             base_sha=base_sha,
-            commits_after=commits_after(commits, last_review_at),
+            commits_after=commits_after(commits, review_at),
+            selected=selected,
         )
     except CandidatesError as error:
         typer.echo(f"candidates: {error}", err=True)
@@ -1217,6 +1233,9 @@ def _load_manifest(run_dir: Path) -> Mapping[str, object]:
     except OSError as error:
         typer.echo(f"config error: {path} не читается: {error}", err=True)
         raise typer.Exit(_EXIT_CONFIG) from error
+    except UnicodeDecodeError as error:
+        typer.echo(f"config error: {path} не UTF-8: {error}", err=True)
+        raise typer.Exit(_EXIT_CONFIG) from error
     except json.JSONDecodeError as error:
         typer.echo(f"config error: {path} не JSON: {error}", err=True)
         raise typer.Exit(_EXIT_CONFIG) from error
@@ -1302,45 +1321,32 @@ def _review_head_sha(
     repo: str,
     pr: int,
     pr_meta: Mapping[str, object],
-    reviews: Sequence[Mapping[str, object]],
+    selected: SelectedReview,
 ) -> str:
     """Голова, от которой считается диапазон ревью: маркер тела, иначе `head.sha` PR.
 
-    Правило то же, что внутри `draft_case`: маркер называет ровно то дерево,
-    которое ревьюер видел, и `head.sha` нужен только там, где маркера нет.
-    Здесь оно повторено потому, что база (`resolve_review_base`) считается
-    **до** черновика и от той же головы; разойдись эти два выбора — кейс
-    получил бы базу от одной головы и `head_sha` от другой. Выбор головы
-    обязан идти через `ai_prosto_reviews` — ту же фильтрацию и сортировку
-    по `(submitted_at, id)`, что и `draft_case`, а не собственный порядок
-    `reviews`: GitHub не гарантирует его совпадения с порядком публикации.
+    Голова берётся у **того же** `SelectedReview`, который потом получит
+    `draft_case`: база (`resolve_review_base`) считается **до** черновика и
+    от той же головы, и разойдись эти выборы — кейс получил бы базу от одной
+    головы и `head_sha` от другой. Ревью выбрано один раз (`select_review`:
+    последнее по `(submitted_at, id)` или заданное `--review-id`), здесь оно
+    не перевыбирается. Раннее ревью без маркера `select_review` уже отверг:
+    `head.sha` PR — не то дерево, которое оно видело.
     """
-    ai_reviews = ai_prosto_reviews(reviews)
-    if not ai_reviews:
-        raise CandidatesError(f"{repo}#{pr}: нет ревью от {AI_PROSTO} — черновик не из чего делать")
-    marker = review_head(str(ai_reviews[-1].get("body") or ""))
-    if marker is not None:
-        return marker
-    head = pr_meta.get("head")
-    sha = head.get("sha") if isinstance(head, Mapping) else None
-    if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
-        raise CandidatesError(f"{repo}#{pr}: head.sha не 40-hex sha: {sha!r}")
-    return sha
+    return selected.head_sha(repo, pr, pr_meta)
 
 
-def _last_ai_prosto_submitted_at(reviews: Sequence[Mapping[str, object]]) -> str | None:
-    """`submitted_at` последнего ревью ai-prosto — точка отсчёта `commits_after`.
+def _last_ai_prosto_submitted_at(selected: SelectedReview) -> str | None:
+    """`submitted_at` выбранного ревью ai-prosto — точка отсчёта `commits_after`.
 
-    Тем же отбором и той же сортировкой, что `draft_case` (`ai_prosto_reviews`:
-    непустое тело, `(submitted_at, id)`) — не отдельным фильтром «любое ревью
-    автора». Пустое (например approve без находок) ревью **позже** того, что
-    реально легло в черновик, иначе сдвигало бы точку отсчёта вперёд: коммит
-    между содержательным ревью и последующим пустым approve выпадал бы из
-    `commits_after`, и notes указывали бы на другое `submitted_at`, чем ревью,
-    из которого черновик собран.
+    Того же `SelectedReview`, из которого собран черновик (по умолчанию
+    последнее содержательное ревью, либо `--review-id`), — не отдельным
+    фильтром «любое ревью автора». Пустое (например approve без находок)
+    ревью **позже** того, что реально легло в черновик, иначе сдвигало бы
+    точку отсчёта вперёд: коммит между содержательным ревью и последующим
+    пустым approve выпадал бы из `commits_after`, и notes указывали бы на
+    другое `submitted_at`, чем ревью, из которого черновик собран. Для
+    раннего раунда отсчёт от него и даёт главный сигнал: коммиты-починки
+    его находок.
     """
-    ai_reviews = ai_prosto_reviews(reviews)
-    if not ai_reviews:
-        return None
-    stamp = ai_reviews[-1].get("submitted_at")
-    return stamp if isinstance(stamp, str) else None
+    return selected.submitted_at
