@@ -2472,6 +2472,58 @@ def test_metrics_exits_2_without_a_manifest(tmp_path: Path) -> None:
     assert result.exit_code == 2, result.output
 
 
+# `ff fe` — BOM UTF-16 LE: не UTF-8, `read_text` падает `UnicodeDecodeError`.
+_NOT_UTF8 = b"\xff\xfe{\x00}\x00"
+
+
+def test_metrics_exits_2_on_a_run_manifest_that_is_not_utf8(tmp_path: Path) -> None:
+    """`run.json` не в UTF-8 — ошибка конфигурации (код 2) с путём, а не
+    `internal error: UnicodeDecodeError` кодом 3.
+    """
+    corpus = _corpus(tmp_path, 155)
+    out = tmp_path / "run"
+    _write_run(out, ["andrei-shtanakov.steward-155"], findings=[_finding()])
+    (out / "run.json").write_bytes(_NOT_UTF8)
+
+    result = runner.invoke(cli.app, ["metrics", str(out), "--corpus", str(corpus)])
+
+    assert result.exit_code == 2, result.output
+    assert "config error" in result.output
+    assert str(out / "run.json") in result.output
+    assert "internal error" not in result.output
+
+
+def test_metrics_exits_2_on_a_run_manifest_that_is_not_json(tmp_path: Path) -> None:
+    corpus = _corpus(tmp_path, 155)
+    out = tmp_path / "run"
+    _write_run(out, ["andrei-shtanakov.steward-155"], findings=[_finding()])
+    (out / "run.json").write_text("{not json", "utf-8")
+
+    result = runner.invoke(cli.app, ["metrics", str(out), "--corpus", str(corpus)])
+
+    assert result.exit_code == 2, result.output
+    assert "не JSON" in result.output
+    assert str(out / "run.json") in result.output
+
+
+@pytest.mark.parametrize("side", ["a", "b"])
+def test_compare_exits_2_on_a_run_manifest_that_is_not_utf8(tmp_path: Path, side: str) -> None:
+    corpus = _corpus(tmp_path, 155)
+    run_a = tmp_path / "a"
+    run_b = tmp_path / "b"
+    _write_run(run_a, ["andrei-shtanakov.steward-155"], findings=[_finding()])
+    _write_run(run_b, ["andrei-shtanakov.steward-155"], findings=[])
+    broken = tmp_path / side / "run.json"
+    broken.write_bytes(_NOT_UTF8)
+
+    result = runner.invoke(cli.app, ["compare", str(run_a), str(run_b), "--corpus", str(corpus)])
+
+    assert result.exit_code == 2, result.output
+    assert "config error" in result.output
+    assert str(broken) in result.output
+    assert "internal error" not in result.output
+
+
 def test_metrics_exits_2_on_a_symlinked_report_artifact(tmp_path: Path) -> None:
     """Симлинк на месте `report.md` — конфигурация каталога (код 2), не
     «internal error».

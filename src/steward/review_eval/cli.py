@@ -1217,6 +1217,9 @@ def _load_manifest(run_dir: Path) -> Mapping[str, object]:
     except OSError as error:
         typer.echo(f"config error: {path} не читается: {error}", err=True)
         raise typer.Exit(_EXIT_CONFIG) from error
+    except UnicodeDecodeError as error:
+        typer.echo(f"config error: {path} не UTF-8: {error}", err=True)
+        raise typer.Exit(_EXIT_CONFIG) from error
     except json.JSONDecodeError as error:
         typer.echo(f"config error: {path} не JSON: {error}", err=True)
         raise typer.Exit(_EXIT_CONFIG) from error
