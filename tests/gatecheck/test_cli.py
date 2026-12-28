@@ -35,13 +35,34 @@ def test_noncanonical_pin_digest(record: str) -> None:
         architecture._pin_digest(record + "a" * 64)
 
 
+@pytest.mark.parametrize("resource", ["intended-graph", "conformance-report"])
+def test_schema_digest_rejects_valid_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    version = Path(f"prograph-{resource}/v1")
+    shutil.copytree(Path(__file__).resolve().parents[2] / "contracts" / version, tmp_path / version)
+    # An empty object is a valid, permissive schema. Keep the original PIN.
+    (tmp_path / version / "schema.json").write_bytes(b"{}")
+    monkeypatch.setattr(architecture, "_schema_root", lambda: tmp_path)
+    with pytest.raises(architecture.ArchSchemaError, match="SHA-256 mismatch"):
+        architecture._load_schema(resource)
+
+
 def test_schema_root_requires_matching_editable_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert architecture._schema_root() == Path(__file__).resolve().parents[2] / "contracts"
-    foreign = tmp_path / "src/steward/gatecheck/architecture.py"
-    monkeypatch.setattr(architecture, "__file__", str(foreign))
-    assert architecture._schema_root() == architecture.files("steward").joinpath("_contracts")
+    contracts = Path(__file__).resolve().parents[2] / "contracts"
+    assert architecture._schema_root() == contracts
+
+    # A foreign src-layout project can have both a pyproject and valid contracts.
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "foreign"\n', encoding="utf-8")
+    for name in ("prograph-intended-graph", "prograph-conformance-report"):
+        shutil.copytree(contracts / name, tmp_path / "contracts" / name)
+    package = tmp_path / "src/steward"
+    (package / "gatecheck").mkdir(parents=True)
+    monkeypatch.setattr(architecture, "__file__", str(package / "gatecheck/architecture.py"))
+    monkeypatch.setattr(architecture, "files", lambda name: tmp_path / "src" / name)
+    assert architecture._schema_root() == package / "_contracts"
 
 
 _PROFILE = """\
