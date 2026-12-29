@@ -301,15 +301,26 @@ def load_case(path: Path) -> Case:
     уровне — ошибка, а не «побеждает последний». Умолчание pyyaml здесь опасно
     тихо: второй ``defects: []`` стирал бы весь gold кейса, оставляя его
     формально валидным.
+
+    Значение, синтаксически верное, но непреобразуемое конструктором YAML
+    (``pr: 2026-99-99``, ``!!int abc``, ``!!bool maybe``, ``!!timestamp abc``),
+    pyyaml сообщает не `yaml.YAMLError`, а `ValueError`/`KeyError`/
+    `AttributeError`/…: это тоже «invalid YAML» с именем файла, а не
+    внутренняя ошибка. Широкий перехват стоит **только** вокруг `yaml.load`,
+    чтобы дефект в остальном коде `load_case` оставался внутренней ошибкой.
     """
     try:
-        raw = yaml.load(path.read_bytes(), Loader=_StrictLoader)  # noqa: S506 — SafeLoader-подтип
+        data = path.read_bytes()
     except OSError as exc:
         raise CorpusError(f"cannot read {path}: {exc}") from exc
+    try:
+        raw = yaml.load(data, Loader=_StrictLoader)  # noqa: S506 — SafeLoader-подтип
     except _DuplicateYamlKey as exc:
         raise CorpusError(f"{path}: повторный ключ '{exc.key}' (строка {exc.line})") from exc
     except yaml.YAMLError as exc:
         raise CorpusError(f"invalid YAML in {path}: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 — здесь может бросить только yaml.load
+        raise CorpusError(f"invalid YAML in {path}: {type(exc).__name__}: {exc}") from exc
     if not isinstance(raw, dict):
         raise CorpusError(f"{path}: top level must be a mapping")
 

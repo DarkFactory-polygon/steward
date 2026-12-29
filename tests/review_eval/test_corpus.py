@@ -164,6 +164,68 @@ def test_top_level_must_be_mapping(tmp_path: Path) -> None:
         load_case(path)
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("pr", "2026-99-99"),  # ValueError: month must be in 1..12
+        ("pr", "!!int abc"),  # ValueError
+        ("notes", "!!bool maybe"),  # KeyError
+        ("notes", "!!timestamp abc"),  # AttributeError
+    ],
+)
+def test_value_yaml_cannot_convert_is_a_corpus_error_naming_the_file(
+    tmp_path: Path, key: str, value: str
+) -> None:
+    """Значение, которое конструктор YAML не может преобразовать, — `CorpusError`.
+
+    pyyaml бросает на нём не `yaml.YAMLError`, а `ValueError`/`KeyError`/
+    `AttributeError`, и без перехвата наружу уходила внутренняя ошибка без
+    имени файла.
+    """
+    path = _write_case(tmp_path, _valid_case())
+    lines = [
+        f"{key}: {value}" if line.startswith(f"{key}:") else line
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(CorpusError, match="invalid YAML in") as excinfo:
+        load_case(path)
+    assert str(path) in str(excinfo.value)
+
+
+def test_broken_yaml_syntax_message_is_unchanged(tmp_path: Path) -> None:
+    path = tmp_path / "case.yaml"
+    path.write_text("pr: [\n", encoding="utf-8")
+    with pytest.raises(CorpusError) as excinfo:
+        load_case(path)
+    assert str(excinfo.value).startswith(f"invalid YAML in {path}: ")
+    assert isinstance(excinfo.value.__cause__, yaml.YAMLError)
+
+
+def test_unreadable_case_file_message_is_unchanged(tmp_path: Path) -> None:
+    path = tmp_path / "case.yaml"
+    path.mkdir()
+    with pytest.raises(CorpusError) as excinfo:
+        load_case(path)
+    assert str(excinfo.value).startswith(f"cannot read {path}: ")
+
+
+def test_defect_outside_yaml_load_stays_an_internal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Широкий перехват стоит только вокруг `yaml.load`: сбой валидации — не «invalid YAML»."""
+    from steward.review_eval import corpus as corpus_module
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("defect in validation")
+
+    monkeypatch.setattr(corpus_module, "_require_keys", broken)
+    path = _write_case(tmp_path, _valid_case())
+    with pytest.raises(ValueError, match="defect in validation"):
+        load_case(path)
+
+
 def test_duplicate_top_level_key_rejected(tmp_path: Path) -> None:
     """Повторный ключ YAML — ошибка, а не «побеждает последний».
 
