@@ -36,7 +36,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from steward._vendor.spec_meta import split_frontmatter
+from steward.frontmatter import split_frontmatter
 from steward.gatecheck.behaviour import BEHAVIOUR_NODE, parse_priorities, parse_scenarios
 from steward.gatecheck.checks import Artifact, Finding
 from steward.graph import SpecGraph

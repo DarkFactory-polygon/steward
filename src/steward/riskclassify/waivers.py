@@ -21,7 +21,7 @@ from typing import Literal
 
 import yaml
 
-from steward._vendor.spec_meta import split_frontmatter
+from steward.frontmatter import split_frontmatter
 from steward.riskclassify.model import TIERS, RiskModel
 
 __all__ = ["Waiver", "WaiverFinding", "find_waiver", "load_waivers", "validate_waivers"]
