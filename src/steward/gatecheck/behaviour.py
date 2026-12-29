@@ -56,7 +56,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from steward._vendor.spec_meta import split_frontmatter
+from steward.frontmatter import split_frontmatter
 from steward.gatecheck.checks import Artifact, Finding
 from steward.graph import SpecGraph
 

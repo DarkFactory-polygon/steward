@@ -33,8 +33,8 @@ from steward._vendor.spec_meta import (
     SpecMeta,
     SpecMetaError,
     meta_from_dict,
-    split_frontmatter,
 )
+from steward.frontmatter import split_frontmatter
 
 __all__ = [
     "SPEC_META_CONTRACT",

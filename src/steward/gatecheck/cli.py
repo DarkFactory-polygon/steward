@@ -102,6 +102,21 @@ def _fail_config(message: str) -> None:
     raise typer.Exit(_EXIT_CONFIG)
 
 
+def _unread_files(findings: list[Finding]) -> str:
+    """Name the bundle files `collect_bundle` left out because it could not read them.
+
+    ``findings`` are those of `collect_bundle` alone: later checks report GC-META
+    too (a charter with an unknown schema), about files that were read. A GC-META
+    file of the scan (unreadable, not UTF-8, malformed frontmatter) never becomes
+    an artifact, and ``--trace-matrix`` prints no findings, so without this line
+    neither a "missing" artifact nor exit code 1 would say which file it was.
+    """
+    paths = sorted({f.artifact for f in findings if f.rule_id == "GC-META"})
+    if not paths:
+        return ""
+    return "not read (GC-META): " + ", ".join(paths)
+
+
 def _resolve_stage(stage: str | None, arch_stage: str | None) -> str:
     """Normalize `--stage` and its deprecated alias `--arch-stage` (D4а).
 
@@ -698,6 +713,7 @@ def main(
     provider = _load_node_status(node_status, snapshot) if node_status is not None else None
 
     artifacts, findings = collect_bundle(graph, spec_dir, act_mode=resolved_act_mode)
+    unread = _unread_files(findings)
     statuses = act_statuses(
         artifacts, act_mode=resolved_act_mode, node_status=provider, snapshot=snapshot
     )
@@ -792,10 +808,13 @@ def main(
             _fail_config(
                 f"profile {graph.profile!r} has no behaviour-spec node, or the bundle "
                 "is missing the behaviour-spec / its upstream artifact"
+                + (f"; {unread}" if unread else "")
             )
             raise AssertionError from None  # unreachable; keeps type-checkers calm
         renderer = render_matrix_json if output == "json" else render_matrix_text
         typer.echo(renderer(matrix))
+        if unread:
+            typer.echo(unread, err=True)
     elif output == "json":
         _render_json(findings, mode, upto_scope, skip_reason, act_report)
     else:

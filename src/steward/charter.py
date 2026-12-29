@@ -30,7 +30,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward._vendor.spec_meta import split_frontmatter
+from steward.frontmatter import split_frontmatter
 
 __all__ = ["Charter", "CharterFinding", "check_repo", "read_charter"]
 

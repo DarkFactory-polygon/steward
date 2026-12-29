@@ -15,7 +15,7 @@ simply fails to resolve and is reported verbatim.
 
 from __future__ import annotations
 
-from steward._vendor.spec_meta import split_frontmatter
+from steward.frontmatter import split_frontmatter
 from steward.gatecheck.checks import Artifact
 from steward.roles import RolesCatalog
 
