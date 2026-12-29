@@ -286,12 +286,11 @@ This section is written for this repository and is not part of the copied protoc
   (non-negotiable)», «Repo scope & boundaries», «Git workflow (у репо есть remote)», «Incoming
   requests (inbox)», «Paths outside this repository». A section that serves the same purpose
   under another name or in another language counts too.
-- A plain description of how something is implemented stays yours to bring up to date, inside
-  these sections as well.
 - Decisions recorded in `darkfactory-vault` (`DF-…`, `ADR-…`) and their equivalents are
   architecture decisions in force. A rule in this file that cites one is owner-controlled.
 - The protocol above and this section are owner-controlled. Removing or editing them is the
   owner's decision.
 - A change to a rule you control goes into the same branch and PR as the work that caused it.
-- This is a trial of the protocol. It applies as written until the owner reviews the trial and
-  decides whether the protocol and this section stay, change or go.
+- This is a trial of the protocol. Only the owner ends it: the owner reviews the trial and
+  decides whether the protocol and this section stay, change or go. It is not a temporary rule
+  that an agent cancels.
