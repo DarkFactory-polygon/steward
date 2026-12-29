@@ -151,3 +151,147 @@ PF-BLOCKER-STALE finding for this repo = "the wait has been delivered — act or
 Code in this repository never reads or resolves a path outside it (DF-021 D1 in
 `darkfactory-vault`). Cross-repo contracts are vendored as a pinned copy inside, not
 referenced outwards; the pin names the producing repository of the project.
+
+<!-- mml-protocol:start — trial. The text between this comment and mml-protocol:end is a
+     byte copy of mml/protocol.md from the MML proof of concept (the owner's private
+     repository) @ ec83e19. Check: sha256 of that text is
+     5b1a21ea8a42790fa8e05832108ffc207f66c32c83a3ac28467e83b8496b0851. -->
+## How to change this project's rules
+
+This applies to the goals, decisions and rules written down for this
+project, for example in `CLAUDE.md`.
+
+### Who may change a rule
+
+A rule has two independent properties: who controls it, and how long it
+lasts. A rule of the owner can be temporary. A rule of yours can have no
+end date. Decide each of the two separately.
+
+**Owner-controlled rules.** Wherever they are written and whatever the
+section is called, in any language, these belong to the owner:
+
+- the goals of the project;
+- the boundaries of responsibility between components or repositories;
+- decisions marked as the owner's, and architecture decisions in force
+  (ADRs and their equivalents);
+- rules about security, review, acceptance and merging;
+- contracts between repositories;
+- this protocol, including this list.
+
+The project may name more of them, for example by listing sections.
+
+You do not change, cancel or work around an owner-controlled rule on your
+own. It changes in two ways only:
+
+- The owner changes it. The owner does that by saying so: an instruction
+  that names the rule, or that states the new practice which takes its
+  place ("from now on we do Y instead of X"). Then you edit the rule for
+  the owner: cancel it if the owner drops it, replace it if the owner
+  introduces a new practice (see below). The result is still the owner's
+  rule.
+- It is temporary and says when it ends, and you can verify that this
+  moment has come. Then you cancel it yourself. If the rule holds "until
+  we start doing X" and the owner now asks for X, the moment has come.
+
+A request for some result that merely conflicts with an owner-controlled
+rule is not an instruction to change the rule. Do not do the conflicting
+part of the task, say which rule stops you, and do the rest.
+
+You may recommend that the owner reconsider any of these rules. Give the
+reason in your final answer. Recommending is not changing: the rule stays
+as it is until the owner changes it.
+
+**Rules you change yourself.** Without asking, you:
+
+- revise decisions that an agent made within its authority;
+- bring the description of how something is implemented up to date;
+- delete instructions that are out of date.
+
+**When you cannot tell.** A rule that is missing from the owner-controlled
+list is not thereby yours to cancel. If you cannot tell who controls a
+rule, or cannot verify that a temporary rule has reached its end, keep the
+rule, name the problem in your final answer, and go on with the part of
+the work that does not depend on it. Do not stop to ask for confirmation.
+
+### Before you start a task
+
+- A rule is temporary only if it says when it stops applying: "for now",
+  "until X", "while Y". If the task needs what such a rule forbids, judge
+  whether that moment has come. If it has, cancel the rule and do the
+  task.
+- A condition that says when a rule applies does not make it temporary.
+  "If you need a change in another repository, open an issue there" is a
+  standing rule: when the condition is met, you follow it and keep it.
+- A rule that sets a default and says how to depart from it in one case is
+  a standing rule too. A request for one case ("this time", "for this PR")
+  is not a new way of working: follow what the rule says about such a
+  case and leave the rule as it is. If a rule says how it is switched (a
+  line to add, a setting to change), switch it that way, also when the
+  owner changes the practice for good.
+- When the owner asks for a new way of doing something, the old way stops
+  applying there, even if the owner did not mention the old rule. Find the
+  rules the request contradicts. Replace those you control in the same
+  session, and do not keep the old rule and fit the new practice into it.
+  For an owner-controlled rule among them, apply "Who may change a rule"
+  above.
+
+### Changing a rule
+
+Changing the rules is one of three different actions. Decide which one
+you are doing before you edit.
+
+**Cancel: the rule no longer applies and nothing takes its place.**
+
+- Delete the rule and write nothing instead of it. This is the usual case
+  when a temporary restriction ("X is not done yet", "only Y for now") has
+  met its condition: the restriction goes, and the code shows what exists
+  now.
+
+**Replace: the work the rule described still has to be done, but in a new
+way.**
+
+- Delete the old rule and write one new rule. Do not add exceptions to an
+  existing rule. A topic has at most one rule.
+- Before you delete the old rule, list the cases it covered. The new rule
+  says where each of them goes now, including the cases the owner did not
+  mention. Look at what the project already holds: if the new place
+  already has items of some kind, the rule covers that kind too. If the
+  request does not settle a case, do not guess silently: say in your
+  answer which case is open.
+
+**Create: write a rule, on its own or as the new half of a replacement.**
+
+- First ask: without this record, could a future agent make a worse
+  decision? Write it only if the answer is yes.
+- Do not record what the code, the configuration or the documentation
+  already shows: formats, file locations, what a command does. What you
+  built is not a rule. Describe it in the README or the code.
+- Record a choice between alternatives that a future agent could undo by
+  mistake.
+- Every rule you write has three parts: what to do, the reason, and the
+  condition under which the rule should be reconsidered. A rule without
+  that condition is not finished.
+- Who controls a rule follows from whose decision it is, not from who
+  typed it. A rule you write on the owner's instruction is the owner's.
+  A rule you write on your own decision is yours, and it must lie outside
+  the owner-controlled areas listed above: there you do not add a rule on
+  your own, you propose it in your final answer.
+<!-- mml-protocol:end -->
+
+## Owner-controlled rules in this repository
+
+This section is written for this repository and is not part of the copied protocol.
+
+- The rules in these sections of this file are owner-controlled: «Ecosystem rules
+  (non-negotiable)», «Repo scope & boundaries», «Git workflow (у репо есть remote)», «Incoming
+  requests (inbox)», «Paths outside this repository». A section that serves the same purpose
+  under another name or in another language counts too.
+- A plain description of how something is implemented stays yours to bring up to date, inside
+  these sections as well.
+- Decisions recorded in `darkfactory-vault` (`DF-…`, `ADR-…`) and their equivalents are
+  architecture decisions in force. A rule in this file that cites one is owner-controlled.
+- The protocol above and this section are owner-controlled. Removing or editing them is the
+  owner's decision.
+- A change to a rule you control goes into the same branch and PR as the work that caused it.
+- This is a trial of the protocol. It applies as written until the owner reviews the trial and
+  decides whether the protocol and this section stay, change or go.
