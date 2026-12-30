@@ -395,6 +395,26 @@ def test_corpus_validate_exits_2_on_a_broken_case(tmp_path: Path) -> None:
     assert "corpus invalid" in result.output
 
 
+def test_corpus_validate_exits_2_on_a_value_yaml_cannot_convert(tmp_path: Path) -> None:
+    """`pr: 2026-99-99` — синтаксис верен, но pyyaml бросает `ValueError`:
+    это нарушение корпуса (код 2, файл назван), а не внутренняя ошибка (код 3).
+    """
+    corpus = _corpus(tmp_path, 155)
+    path = corpus / "andrei-shtanakov.steward-155.yaml"
+    lines = [
+        "pr: 2026-99-99" if line.startswith("pr:") else line
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    result = runner.invoke(cli.app, ["corpus", "validate", "--corpus", str(corpus)])
+
+    assert result.exit_code == 2, result.output
+    assert "corpus invalid: invalid YAML in" in result.output
+    assert str(path) in result.output
+    assert "internal error" not in result.output
+
+
 def test_corpus_validate_refuses_a_duplicate_yaml_key(tmp_path: Path) -> None:
     """Повторный ключ в YAML кейса — отказ: CLI читает строгим загрузчиком корпуса.
 
